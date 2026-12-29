@@ -3,9 +3,10 @@
 A private, offline-first Android photo gallery backed by a user's Telegram channel through the
 official TDLib library. This branch contains the Phase 0 modular foundation, Phase 1 authentication
 and synchronization, the Phase 2 timeline/progressive-image pipeline, the Phase 3 photo viewer,
-the Phase 4 adaptive navigation shell, and the Phase 5 library/backup feature set. Device acceptance
-remains pending; see [PHASE_1.md](PHASE_1.md), [PHASE_2.md](PHASE_2.md), [PHASE_3.md](PHASE_3.md),
-[PHASE_4.md](PHASE_4.md), and [PHASE_5.md](PHASE_5.md).
+the Phase 4 adaptive navigation shell, the Phase 5 library/backup feature set, and Phase 6
+albums/library hardening. Device acceptance remains pending; see [PHASE_1.md](PHASE_1.md),
+[PHASE_2.md](PHASE_2.md), [PHASE_3.md](PHASE_3.md), [PHASE_4.md](PHASE_4.md),
+[PHASE_5.md](PHASE_5.md), and [PHASE_6.md](PHASE_6.md).
 
 ## Modules
 
@@ -175,13 +176,14 @@ checklists and current validation boundaries are in [PHASE_0.md](PHASE_0.md) and
 
 The source now contains Phase 1 authentication, sync, live-update, download, and logout paths,
 the Phase 2 timeline and progressive-image pipeline, the Phase 3 photo viewer, the Phase 4
-adaptive navigation shell, and the Phase 5 library/backup feature set. A clean checkout
-still needs the native build step before TDLib can initialize on a device. This workspace has no
+adaptive navigation shell, the Phase 5 library/backup feature set, and Phase 6 albums/library
+hardening. A clean checkout still needs the native build step before TDLib can initialize on a device. This workspace has no
 Android SDK or full Android Gradle toolchain. Tree-sitter parsing, focused JVM compilation with
 temporary platform stubs, and parser/SQLite checks passed; full Android/Gradle compilation, APK
 generation, installation, and device acceptance tests have not run. No synchronization, “new post
 within seconds,” or large-gallery performance result is claimed without a configured-device test.
-See `PHASE_5.md` for the exact checks; the 20,000-item performance test remains a later gate.
+See `PHASE_6.md` for current Phase 6 checks and `PHASE_5.md` for earlier recovery checks; the
+20,000-item performance test remains a later gate.
 
 ## Phase history
 
@@ -193,9 +195,12 @@ See `PHASE_5.md` for the exact checks; the 20,000-item performance test remains 
   visible-window downloads; Android/device acceptance remains pending.
 - **Phase 3 (merged):** photo viewer gestures, shared transitions, predictive back,
   metadata/EXIF sheet, ambient color, and animation-scale handling; device acceptance pending.
-- **Phase 5 (current branch):** library organization, backup, ML indexing, memories, editing,
-  trash recovery, biometric lock, and sharing/downloading; build and device acceptance pending.
-- **Phase 4 source (this branch):** adaptive pill/rail navigation, scroll-aware bar visibility,
-  selection actions, and saved tab state; device acceptance pending.
-- **Later:** data-driven Search/Albums/Library destinations, remaining hardening, process-death
-  recovery for other background features, and performance validation.
+- **Phase 6 (current branch):** persistent custom-album updates, multi-select share/download across
+  gallery destinations, trash restoration hardening, and locked/trashed viewer filtering; build and
+  device acceptance pending.
+- **Phase 5 (merged):** library organization, backup, ML indexing, memories, editing, trash recovery,
+  biometric lock, and sharing/downloading.
+- **Phase 4 source:** adaptive pill/rail navigation, scroll-aware bar visibility, selection actions,
+  and saved tab state.
+- **Later:** remaining hardening, process-death recovery for other background features, and
+  performance validation.

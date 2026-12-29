@@ -14,10 +14,13 @@ interface MediaDao {
     @Query("SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC, message_id DESC")
     fun observePagedItems(): PagingSource<Int, MediaItemEntity>
 
-    @Query("SELECT * FROM media_items WHERE id = :id AND is_locked = 0")
+    @Query("SELECT * FROM media_items WHERE id = :id AND is_locked = 0 AND trashed_at = 0")
     fun observeItem(id: String): Flow<MediaItemEntity?>
 
-    @Query("SELECT * FROM media_items WHERE id = :id AND (:includeLocked = 1 OR is_locked = 0)")
+    @Query(
+        "SELECT * FROM media_items WHERE id = :id AND trashed_at = 0 " +
+            "AND (:includeLocked = 1 OR is_locked = 0)",
+    )
     fun observeItemWithAccess(id: String, includeLocked: Boolean): Flow<MediaItemEntity?>
 
     /** Lightweight dates and stable IDs let the timeline address unloaded Paging placeholders. */

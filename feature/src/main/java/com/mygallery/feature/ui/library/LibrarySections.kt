@@ -1,10 +1,7 @@
 package com.mygallery.feature.ui.library
 
-import android.Manifest
 import android.app.Activity
 import android.content.ContextWrapper
-import android.content.pm.PackageManager
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
@@ -62,18 +59,6 @@ internal fun LibraryContent(
     downloadsEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
-    val activity = context.findActivity()
-    var downloadMessage by remember { mutableStateOf<String?>(null) }
-    val downloadPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            downloadMessage = null
-            viewModel.downloadSelected()
-        } else {
-            downloadMessage = "Storage permission is required for downloads on this Android version."
-        }
-    }
     val folderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri -> viewModel.enqueueFolder(uri) }
@@ -86,52 +71,14 @@ internal fun LibraryContent(
                 modifier = Modifier.padding(vertical = 8.dp),
             )
             state.message?.let { Message(it) }
-            downloadMessage?.let { Message(it) }
         }
         if (state.selectedIds.isNotEmpty()) {
             item {
-                Card(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text("${state.selectedIds.size} selected", style = MaterialTheme.typography.titleMedium)
-                        Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                            Button(
-                                onClick = { activity?.let(viewModel::shareSelected) },
-                                enabled = activity != null,
-                            ) { Text("Share") }
-                            Spacer(Modifier.width(8.dp))
-                            Button(
-                                onClick = {
-                                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
-                                        ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                                        ) != PackageManager.PERMISSION_GRANTED
-                                    ) {
-                                        downloadPermissionLauncher.launch(
-                                            Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                                        )
-                                    } else {
-                                        viewModel.downloadSelected()
-                                    }
-                                },
-                            ) { Text("Download") }
-                            TextButton(onClick = viewModel::clearSelection) { Text("Clear") }
-                        }
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            if (state.selectedIds.size == 1) {
-                                val selected = viewModel.selectedItems().singleOrNull()
-                                if (selected != null) {
-                                    TextButton(onClick = { viewModel.toggleFavorite(selected.id) }) {
-                                        Text(if (selected.isFavorite) "Unfavorite" else "Favorite")
-                                    }
-                                    TextButton(onClick = { viewModel.startEdit(selected) }) { Text("Edit") }
-                                    TextButton(onClick = { viewModel.lockItem(selected.id) }) { Text("Lock") }
-                                }
-                            }
-                            TextButton(onClick = viewModel::moveSelectedToTrash) { Text("Trash") }
-                        }
-                    }
-                }
+                LibrarySelectionActions(
+                    state = state,
+                    viewModel = viewModel,
+                    organizationActions = true,
+                )
             }
         }
         item { BackupSection(state, viewModel, { folderPicker.launch(null) }) }

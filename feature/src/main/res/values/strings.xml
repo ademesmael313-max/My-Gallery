@@ -68,6 +68,8 @@
     <string name="tab_library_description">Access your saved media and collections.</string>
     <string name="selection_selected">%1$d selected</string>
     <string name="selection_clear">Clear</string>
+    <string name="selection_share">Share selected photos</string>
+    <string name="selection_download">Download selected photos</string>
     <string name="selection_done">Finish selection</string>
     <string name="photo_full">Full photo</string>
     <string name="info_title">Photo information</string>

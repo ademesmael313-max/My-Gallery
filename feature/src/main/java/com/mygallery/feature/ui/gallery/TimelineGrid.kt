@@ -155,6 +155,10 @@ fun TimelineGrid(
     }
 
     fun selectDuringDrag(itemId: String, add: Boolean) {
+        val item = loadedById[itemId]
+        if (item == null || item.isPlaceholder || item.isLocked || item.trashedAt != 0L) {
+            return
+        }
         selection.setSelected(itemId, add)
     }
 
@@ -364,7 +368,11 @@ fun TimelineGrid(
                                                 }
                                             },
                                             onToggleSelection = { mediaId ->
-                                                if (!item.isPlaceholder) selection.toggle(mediaId)
+                                                if (!item.isPlaceholder && !item.isLocked &&
+                                                    item.trashedAt == 0L
+                                                ) {
+                                                    selection.toggle(mediaId)
+                                                }
                                             },
                                             onBoundsChanged = { id, bounds ->
                                                 if (bounds == null) tileBounds.remove(id)

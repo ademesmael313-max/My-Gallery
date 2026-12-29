@@ -8,11 +8,12 @@ import java.util.Calendar
 
 class LibraryFeaturesTest {
     @Test
-    fun `caption hashtags create automatic albums and ignore locked items`() {
+    fun `caption hashtags create automatic albums and ignore locked and trashed items`() {
         val visible = photo("visible", caption = "A dog #Dog and #receipt")
         val locked = photo("locked", caption = "#Dog").copy(isLocked = true)
+        val trashed = photo("trashed", caption = "#Dog").copy(trashedAt = 123L)
 
-        val albums = buildAlbums(listOf(visible, locked))
+        val albums = buildAlbums(listOf(visible, locked, trashed))
 
         assertEquals(listOf("#dog", "#receipt"), albums.map { it.title })
         assertTrue(albums.all { it.automatic })

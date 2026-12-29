@@ -107,29 +107,31 @@ fun DetailScreen(
         }
         val stateMatchesCurrent = state.item?.id == mediaId || state.items.any { it.id == mediaId }
         val candidates = (state.items + listOfNotNull(state.item))
-            .filter { includeLocked || !it.isLocked }
+            .filter { (includeLocked || !it.isLocked) && it.trashedAt == 0L }
         val visibleItems = if (stateMatchesCurrent) {
             candidates
                 .filter { visibleIds == null || it.id in visibleIds }
                 .distinctBy { it.id }
         } else {
             initialItem?.takeIf {
-                it.id == mediaId && (includeLocked || !it.isLocked) &&
+                it.id == mediaId && (includeLocked || !it.isLocked) && it.trashedAt == 0L &&
                     (visibleIds == null || it.id in visibleIds)
             }?.let { listOf(it) }.orEmpty()
         }
         viewModel.setVisibleItems(visibleItems)
     }
     val seededItem = state.item?.takeIf {
-        it.id == mediaId && !it.isPlaceholder && (includeLocked || !it.isLocked)
+        it.id == mediaId && !it.isPlaceholder && (includeLocked || !it.isLocked) &&
+            it.trashedAt == 0L
     } ?: state.items.firstOrNull {
-        it.id == mediaId && !it.isPlaceholder && (includeLocked || !it.isLocked)
+        it.id == mediaId && !it.isPlaceholder && (includeLocked || !it.isLocked) &&
+            it.trashedAt == 0L
     } ?: initialItem?.takeIf {
-        it.id == mediaId && (includeLocked || !it.isLocked)
+        it.id == mediaId && (includeLocked || !it.isLocked) && it.trashedAt == 0L
     } ?: state.item?.takeIf {
-        it.id == mediaId && (includeLocked || !it.isLocked)
+        it.id == mediaId && (includeLocked || !it.isLocked) && it.trashedAt == 0L
     } ?: state.items.firstOrNull {
-        it.id == mediaId && (includeLocked || !it.isLocked)
+        it.id == mediaId && (includeLocked || !it.isLocked) && it.trashedAt == 0L
     }
     val hasSequence = viewerSequence.contains(mediaId)
     val sequenceWindow = if (hasSequence) viewerWindow(viewerSequence, mediaId) else null
@@ -145,7 +147,10 @@ fun DetailScreen(
         state.nextId
     }
     val viewerItems = state.items
-        .filter { (includeLocked || !it.isLocked) && (sequenceWindow == null || it.id in sequenceWindow) }
+        .filter {
+            (includeLocked || !it.isLocked) && it.trashedAt == 0L &&
+                (sequenceWindow == null || it.id in sequenceWindow)
+        }
         .toMutableList()
     if (seededItem != null) {
         val seededIndex = viewerItems.indexOfFirst { it.id == seededItem.id }

@@ -62,6 +62,17 @@ data class LibraryUiState(
     val editingItem: MediaItem? = null,
 )
 
+/** Search is a snapshot, so reapply the current Room visibility decisions before displaying it. */
+val LibraryUiState.visibleSearchResults: List<MediaItem>
+    get() {
+        val hiddenIds = (lockedItems + trashedItems).map { it.id }.toSet()
+        val visibleIds = items.map { it.id }.toSet()
+        return searchResults.filter { result ->
+            result.id !in hiddenIds && !result.isLocked && result.trashedAt == 0L &&
+                (visibleIds.isEmpty() || result.id in visibleIds)
+        }
+    }
+
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     private val repository: GalleryRepository,
@@ -95,6 +106,13 @@ class LibraryViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            customAlbumStore.albumsFlow.collect { customAlbums ->
+                mutableState.update { state ->
+                    state.copy(albums = albumsFor(state.items, customAlbums))
+                }
+            }
+        }
+        viewModelScope.launch {
             repository.observeFavoriteItems().collect { favorites ->
                 mutableState.update { it.copy(favorites = favorites) }
             }
@@ -121,20 +139,31 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    private fun albumsFor(items: List<MediaItem>): List<GalleryAlbum> {
+    private fun albumsFor(
+        items: List<MediaItem>,
+        customAlbums: List<GalleryAlbum> = customAlbumStore.albums(),
+    ): List<GalleryAlbum> {
         val visibleIds = items.map { it.id }.toSet()
-        return buildAlbums(items) + customAlbumStore.albums().map { album ->
+        return buildAlbums(items) + customAlbums.map { album ->
+            // Keep the stored membership intact, but never expose a locked/trashed row while hidden.
             album.copy(itemIds = album.itemIds.filter { it in visibleIds })
         }
     }
 
+    private fun selectionItems(state: LibraryUiState): List<MediaItem> =
+        (state.items + state.favorites + state.lockedItems + state.trashedItems +
+            state.visibleSearchResults + state.onThisDay + state.memories)
+            .distinctBy { it.id }
+
+    private fun visibleSelectionItems(state: LibraryUiState): List<MediaItem> =
+        selectionItems(state).filter { item ->
+            item.trashedAt == 0L && (!item.isLocked || state.unlocked)
+        }
+
     fun createAlbum(title: String, itemIds: Set<String>) {
         val state = mutableState.value
-        val selected = (state.items + state.favorites + state.lockedItems + state.searchResults)
-            .filter {
-                it.id in itemIds && it.trashedAt == 0L && (!it.isLocked || state.unlocked)
-            }
-            .distinctBy { it.id }
+        val selected = visibleSelectionItems(state)
+            .filter { it.id in itemIds }
             .map { it.id }
             .toSet()
         if (selected.isEmpty()) {
@@ -249,8 +278,10 @@ class LibraryViewModel @Inject constructor(
 
     fun setVisibleItems(items: List<MediaItem>) {
         tdlibController.setVisibleItems(
-            items.filter { !it.isPlaceholder && (mutableState.value.unlocked || !it.isLocked) }
-                .distinctBy { it.id }.map { item ->
+            items.filter {
+                !it.isPlaceholder && it.trashedAt == 0L &&
+                    (mutableState.value.unlocked || !it.isLocked)
+            }.distinctBy { it.id }.map { item ->
                 VisibleMediaDownload(
                     mediaId = item.id,
                     fullFileId = item.tdlibFileId,
@@ -325,11 +356,16 @@ class LibraryViewModel @Inject constructor(
 
     fun toggleSelection(id: String) {
         mutableState.update { state ->
-            val item = (state.items + state.favorites + state.lockedItems + state.trashedItems + state.searchResults)
-                .firstOrNull { it.id == id }
-            if (item?.isLocked == true && !state.unlocked) return@update
+            val alreadySelected = id in state.selectedIds
+            val item = selectionItems(state).firstOrNull { it.id == id }
+            if (!alreadySelected &&
+                (item == null || item.trashedAt != 0L || item.isLocked && !state.unlocked)
+            ) {
+                return@update
+            }
+            // Deselecting is always allowed, including a stale row hidden by a newer lock/trash update.
             state.copy(
-                selectedIds = if (id in state.selectedIds) state.selectedIds - id
+                selectedIds = if (alreadySelected) state.selectedIds - id
                 else state.selectedIds + id,
             )
         }
@@ -340,9 +376,7 @@ class LibraryViewModel @Inject constructor(
     fun selectedItems(): List<MediaItem> {
         val state = mutableState.value
         val ids = state.selectedIds
-        return (state.items + state.favorites + state.lockedItems + state.trashedItems + state.searchResults)
-            .distinctBy { it.id }
-            .filter { it.id in ids && (!it.isLocked || state.unlocked) }
+        return visibleSelectionItems(state).filter { it.id in ids }
     }
 
     fun toggleFavorite(id: String) = runAction {
@@ -364,6 +398,7 @@ class LibraryViewModel @Inject constructor(
             throw IllegalStateException("The 30-day trash recovery period has elapsed.")
         }
         repository.restoreFromTrash(id)
+        mutableState.update { state -> state.copy(selectedIds = state.selectedIds - id) }
     }
 
     fun moveSelectedToTrash() = runAction {
@@ -483,8 +518,7 @@ class LibraryViewModel @Inject constructor(
     }
 
     private fun findItem(id: String): MediaItem? = mutableState.value.let { state ->
-        (state.items + state.favorites + state.lockedItems + state.trashedItems + state.searchResults)
-            .firstOrNull { it.id == id && (!it.isLocked || state.unlocked) }
+        selectionItems(state).firstOrNull { it.id == id && (!it.isLocked || state.unlocked) }
     }
 
     private fun runAction(block: suspend () -> Unit) {
