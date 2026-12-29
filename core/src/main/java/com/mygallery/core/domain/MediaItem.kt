@@ -58,6 +58,9 @@ data class MediaItem(
     val smartText: String = "",
     val smartIndexedAt: Long = 0L,
     val smartStatus: String = "PENDING",
+    val smartAttempts: Int = 0,
+    val smartNextAttemptAt: Long = 0L,
+    val smartError: String = "",
 )
 
 data class TimelineMetadata(

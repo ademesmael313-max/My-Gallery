@@ -3,10 +3,11 @@
 A private, offline-first Android photo gallery backed by a user's Telegram channel through the
 official TDLib library. This branch contains the Phase 0 modular foundation, Phase 1 authentication
 and synchronization, the Phase 2 timeline/progressive-image pipeline, the Phase 3 photo viewer,
-the Phase 4 adaptive navigation shell, the Phase 5 library/backup feature set, and Phase 6
-albums/library hardening. Device acceptance remains pending; see [PHASE_1.md](PHASE_1.md),
-[PHASE_2.md](PHASE_2.md), [PHASE_3.md](PHASE_3.md), [PHASE_4.md](PHASE_4.md),
-[PHASE_5.md](PHASE_5.md), and [PHASE_6.md](PHASE_6.md).
+the Phase 4 adaptive navigation shell, the Phase 5 library/backup feature set, Phase 6
+albums/library hardening, and Phase 7 smart search/resumable indexing. Device acceptance remains
+pending; see [PHASE_1.md](PHASE_1.md), [PHASE_2.md](PHASE_2.md), [PHASE_3.md](PHASE_3.md),
+[PHASE_4.md](PHASE_4.md), [PHASE_5.md](PHASE_5.md), [PHASE_6.md](PHASE_6.md), and
+[PHASE_7.md](PHASE_7.md).
 
 ## Modules
 
@@ -14,8 +15,8 @@ albums/library hardening. Device acceptance remains pending; see [PHASE_1.md](PH
 | --- | --- |
 | `app` | Application/activity entry point, build-time local configuration, Hilt binding, official JSONJava TDLib implementation, message mapping, and background sync/downloads |
 | `core` | Domain models, connectivity contract, TDLib state/sync contracts, color/typography/shape/spacing/motion tokens, and Material 3 themes |
-| `data` | Room v5 database/DAO/entities/migrations, countable Paging repository, timeline metadata, backup records, and Android connectivity implementation |
-| `feature` | Animated login, adaptive navigation, timeline/detail screens, search, albums, favorites, memories, backup/library controls, biometric lock, trash, editor, sharing/downloads, MVVM ViewModels, gestures/selection, and UI states |
+| `data` | Room v6 database/DAO/entities/migrations, countable Paging repository, timeline metadata, backup records, durable recent searches, and Android connectivity implementation |
+| `feature` | Animated login, adaptive navigation, timeline/detail screens, smart search/filter chips/recents/suggestions, albums, favorites, memories, backup/library controls, biometric lock, trash, editor, sharing/downloads, MVVM ViewModels, gestures/selection, and UI states |
 
 The project uses Kotlin, Compose, Material 3, dynamic color on supported devices, minSdk 26,
 MVVM/UDF-style state flows, Coroutines/Flow, Hilt, Room, Paging 3, Coil 3, type-safe Navigation
@@ -89,6 +90,14 @@ See [PHASE_2.md](PHASE_2.md) for implementation details and the remaining device
 
 See [PHASE_5.md](PHASE_5.md) for implementation details and the separate channel-rights, ML Kit,
 biometric, and device validation gates.
+
+## Phase 7 source included
+
+- Offline caption/file-name/label/OCR search with date/month ranges and field filter chips.
+- Durable recent searches, indexed-label/OCR suggestions, and an animated results transition.
+- Room v6 recent-history and resumable-indexing migrations, charging-constrained ML Kit work,
+  durable retry/backoff state, and interrupted-item recovery. See [PHASE_7.md](PHASE_7.md) for
+  validation limits and the required device/process-death checks.
 
 ## Toolchain pins
 
@@ -176,14 +185,15 @@ checklists and current validation boundaries are in [PHASE_0.md](PHASE_0.md) and
 
 The source now contains Phase 1 authentication, sync, live-update, download, and logout paths,
 the Phase 2 timeline and progressive-image pipeline, the Phase 3 photo viewer, the Phase 4
-adaptive navigation shell, the Phase 5 library/backup feature set, and Phase 6 albums/library
-hardening. A clean checkout still needs the native build step before TDLib can initialize on a device. This workspace has no
-Android SDK or full Android Gradle toolchain. Tree-sitter parsing, focused JVM compilation with
-temporary platform stubs, and parser/SQLite checks passed; full Android/Gradle compilation, APK
-generation, installation, and device acceptance tests have not run. No synchronization, “new post
-within seconds,” or large-gallery performance result is claimed without a configured-device test.
-See `PHASE_6.md` for current Phase 6 checks and `PHASE_5.md` for earlier recovery checks; the
-20,000-item performance test remains a later gate.
+adaptive navigation shell, the Phase 5 library/backup feature set, Phase 6 albums/library
+hardening, and Phase 7 smart search/resumable indexing. A clean checkout still needs the native
+build step before TDLib can initialize on a device. This workspace has no Android SDK or full
+Android Gradle toolchain. Kotlin grammar parsing and focused SQLite/migration checks passed;
+full Android/Gradle compilation, APK generation, installation, Phase 7 JUnit execution, and device
+acceptance tests have not run in this workspace. No synchronization, “new post within seconds,”
+or large-gallery performance result is claimed without a configured-device test. See
+`PHASE_7.md` for current Phase 7 checks, `PHASE_6.md` for earlier hardening, and `PHASE_5.md` for
+recovery checks; the 20,000-item performance test remains a later gate.
 
 ## Phase history
 
@@ -195,9 +205,11 @@ See `PHASE_6.md` for current Phase 6 checks and `PHASE_5.md` for earlier recover
   visible-window downloads; Android/device acceptance remains pending.
 - **Phase 3 (merged):** photo viewer gestures, shared transitions, predictive back,
   metadata/EXIF sheet, ambient color, and animation-scale handling; device acceptance pending.
-- **Phase 6 (current branch):** persistent custom-album updates, multi-select share/download across
-  gallery destinations, trash restoration hardening, and locked/trashed viewer filtering; build and
-  device acceptance pending.
+- **Phase 7 (current branch):** offline smart search, recent/filter/suggestion UI, animated
+  results, Room v6 history, and resumable charging-constrained indexing; build and device
+  acceptance pending.
+- **Phase 6 (merged):** persistent custom-album updates, multi-select share/download across
+  gallery destinations, trash restoration hardening, and locked/trashed viewer filtering.
 - **Phase 5 (merged):** library organization, backup, ML indexing, memories, editing, trash recovery,
   biometric lock, and sharing/downloading.
 - **Phase 4 source:** adaptive pill/rail navigation, scroll-aware bar visibility, selection actions,

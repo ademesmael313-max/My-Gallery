@@ -59,11 +59,98 @@ interface MediaDao {
         toTime: Long,
     ): Flow<List<MediaItemEntity>>
 
+    @Query(
+        "SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 " +
+            "AND (:fromTime = 0 OR taken_at >= :fromTime) " +
+            "AND (:toTime = 0 OR taken_at <= :toTime) " +
+            "AND (" +
+            "(:filter = 'all' AND (:query = '' OR caption LIKE :pattern OR file_name LIKE :pattern OR " +
+            "local_path LIKE :pattern OR remote_file_id LIKE :pattern OR id LIKE :pattern OR " +
+            "CAST(tdlib_file_id AS TEXT) LIKE :pattern OR CAST(message_id AS TEXT) LIKE :pattern OR " +
+            "smart_labels LIKE :pattern OR smart_text LIKE :pattern)) OR " +
+            "(:filter = 'caption' AND caption != '' AND (:query = '' OR caption LIKE :pattern)) OR " +
+            "(:filter = 'file' AND file_name != '' AND (:query = '' OR file_name LIKE :pattern)) OR " +
+            "(:filter = 'labels' AND smart_labels != '' AND (:query = '' OR smart_labels LIKE :pattern)) OR " +
+            "(:filter = 'ocr' AND smart_text != '' AND (:query = '' OR smart_text LIKE :pattern)) OR " +
+            "(:filter = 'favorites' AND is_favorite = 1 AND (:query = '' OR caption LIKE :pattern OR " +
+            "file_name LIKE :pattern OR smart_labels LIKE :pattern OR smart_text LIKE :pattern))" +
+            ") ORDER BY taken_at DESC, message_id DESC",
+    )
+    fun searchMediaWithFilter(
+        query: String,
+        pattern: String,
+        fromTime: Long,
+        toTime: Long,
+        filter: String,
+    ): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM search_history ORDER BY created_at DESC, id DESC LIMIT :limit")
+    fun observeRecentSearches(limit: Int): Flow<List<SearchHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSearchHistory(item: SearchHistoryEntity)
+
+    @Query(
+        "DELETE FROM search_history WHERE query = :query AND date = :date " +
+            "AND month = :month AND category = :category",
+    )
+    suspend fun deleteRecentSearch(
+        query: String,
+        date: String,
+        month: String,
+        category: String,
+    )
+
+    @Query("SELECT id FROM search_history ORDER BY created_at DESC, id DESC")
+    suspend fun recentSearchIds(): List<Long>
+
+    @Query("DELETE FROM search_history WHERE id = :id")
+    suspend fun deleteSearchHistory(id: Long)
+
+    @Query("DELETE FROM search_history")
+    suspend fun clearSearchHistory()
+
+    @Transaction
+    suspend fun saveRecentSearch(item: SearchHistoryEntity, limit: Int) {
+        deleteRecentSearch(item.query, item.date, item.month, item.category)
+        insertSearchHistory(item.copy(id = 0L))
+        for (id in recentSearchIds().drop(limit)) {
+            deleteSearchHistory(id)
+        }
+    }
+
     @Query("SELECT * FROM media_items WHERE id IN (:ids) AND is_locked = 0")
     suspend fun itemsByIds(ids: List<String>): List<MediaItemEntity>
 
     @Query("SELECT * FROM media_items WHERE smart_status = 'PENDING' AND local_path IS NOT NULL ORDER BY taken_at DESC LIMIT :limit")
     suspend fun pendingSmartItems(limit: Int): List<MediaItemEntity>
+
+    /** Recover process-death rows before selecting candidates; never exceed the attempt cap. */
+    @Query(
+        "UPDATE media_items SET " +
+            "smart_status = CASE WHEN smart_attempts < :maxAttempts THEN 'PENDING' ELSE 'SKIPPED' END, " +
+            "smart_next_attempt_at = 0, " +
+            "smart_error = CASE WHEN smart_attempts >= :maxAttempts THEN " +
+            "'Interrupted after final indexing attempt' ELSE smart_error END " +
+            "WHERE smart_status = 'INDEXING'",
+    )
+    suspend fun recoverInterruptedSmartIndexes(maxAttempts: Int)
+
+    /** Candidates are filtered by the durable retry policy in SmartIndexer. */
+    @Query(
+        "SELECT * FROM media_items WHERE local_path IS NOT NULL AND (" +
+            "smart_status = 'INDEXING' OR " +
+            "(smart_status IN ('PENDING', 'FAILED') AND smart_attempts < :maxAttempts)) " +
+            "ORDER BY smart_next_attempt_at ASC, smart_indexed_at ASC, taken_at DESC, id ASC LIMIT :limit",
+    )
+    suspend fun smartIndexCandidates(limit: Int, maxAttempts: Int): List<MediaItemEntity>
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM media_items WHERE local_path IS NOT NULL AND (" +
+            "smart_status = 'INDEXING' OR " +
+            "(smart_status IN ('PENDING', 'FAILED') AND smart_attempts < :maxAttempts)))",
+    )
+    suspend fun hasSmartIndexWork(maxAttempts: Int): Boolean
 
     @Query("UPDATE media_items SET smart_status = :status, smart_labels = :labels, smart_text = :text, smart_indexed_at = :indexedAt WHERE id = :id")
     suspend fun updateSmartIndex(
@@ -74,7 +161,43 @@ interface MediaDao {
         indexedAt: Long,
     )
 
-    @Query("UPDATE media_items SET smart_status = 'PENDING' WHERE id = :id")
+    @Query(
+        "UPDATE media_items SET smart_status = 'INDEXING', smart_attempts = smart_attempts + 1, " +
+            "smart_next_attempt_at = 0, smart_error = '' WHERE id = :id",
+    )
+    suspend fun markSmartIndexRunning(id: String)
+
+    @Query(
+        "UPDATE media_items SET smart_status = 'INDEXED', smart_labels = :labels, " +
+            "smart_text = :text, smart_indexed_at = :indexedAt, smart_next_attempt_at = 0, " +
+            "smart_error = '' WHERE id = :id",
+    )
+    suspend fun completeSmartIndex(
+        id: String,
+        labels: String,
+        text: String,
+        indexedAt: Long,
+    )
+
+    @Query(
+        "UPDATE media_items SET smart_status = :status, smart_labels = :labels, " +
+            "smart_text = :text, smart_indexed_at = :indexedAt, " +
+            "smart_next_attempt_at = :nextAttemptAt, smart_error = :error WHERE id = :id",
+    )
+    suspend fun updateSmartIndexFailure(
+        id: String,
+        status: String,
+        labels: String,
+        text: String,
+        indexedAt: Long,
+        nextAttemptAt: Long,
+        error: String,
+    )
+
+    @Query(
+        "UPDATE media_items SET smart_status = 'PENDING', smart_attempts = 0, " +
+            "smart_next_attempt_at = 0, smart_error = '' WHERE id = :id",
+    )
     suspend fun markSmartIndexPending(id: String)
 
     @Query("UPDATE media_items SET is_favorite = :favorite WHERE id = :id")
@@ -277,5 +400,6 @@ interface MediaDao {
         clearMedia()
         clearSyncStates()
         clearBackups()
+        clearSearchHistory()
     }
 }

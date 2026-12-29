@@ -121,6 +121,9 @@ class PhotoEditor @Inject constructor(
                 smartText = "",
                 smartIndexedAt = 0L,
                 smartStatus = "PENDING",
+                smartAttempts = 0,
+                smartNextAttemptAt = 0L,
+                smartError = "",
             )
         } finally {
             if (!source.isRecycled) source.recycle()

@@ -238,3 +238,34 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
         )
     }
 }
+
+/** Adds resumable ML indexing state and durable recent-search history. */
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL(
+            "ALTER TABLE `media_items` ADD COLUMN `smart_attempts` INTEGER NOT NULL DEFAULT 0",
+        )
+        database.execSQL(
+            "ALTER TABLE `media_items` ADD COLUMN `smart_next_attempt_at` INTEGER NOT NULL DEFAULT 0",
+        )
+        database.execSQL(
+            "ALTER TABLE `media_items` ADD COLUMN `smart_error` TEXT NOT NULL DEFAULT ''",
+        )
+        database.execSQL(
+            """
+            CREATE TABLE `search_history` (
+                `id` INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                `query` TEXT NOT NULL DEFAULT '',
+                `date` TEXT NOT NULL DEFAULT '',
+                `month` TEXT NOT NULL DEFAULT '',
+                `category` TEXT NOT NULL DEFAULT 'all',
+                `created_at` INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        database.execSQL(
+            "CREATE INDEX `index_search_history_created_at` " +
+                "ON `search_history` (`created_at`)",
+        )
+    }
+}

@@ -1319,8 +1319,12 @@ class AndroidTdlibController @Inject constructor(
         }
         if (completed) {
             fullItem?.let { item ->
-                if (item.smartStatus == "PENDING" && path != null) {
-                    mediaDao.markSmartIndexPending(item.id)
+                if (item.smartStatus != "INDEXED" && item.smartStatus != "INDEXING" && path != null) {
+                    // A newly available file can revive a missing/skipped row. Do not erase the
+                    // durable attempt/backoff state of an ordinary FAILED row on every download.
+                    if (item.smartStatus == "SKIPPED") {
+                        mediaDao.markSmartIndexPending(item.id)
+                    }
                     phase5WorkScheduler.scheduleSmartIndex()
                 }
             }
