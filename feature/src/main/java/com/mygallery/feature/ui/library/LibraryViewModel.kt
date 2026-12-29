@@ -10,7 +10,10 @@ import com.mygallery.core.backup.BackupController
 import com.mygallery.core.backup.BackupSettings
 import com.mygallery.core.backup.BackupSource
 import com.mygallery.core.domain.DateRange
+import com.mygallery.core.domain.CleanerDecision
+import com.mygallery.core.domain.CleanerReview
 import com.mygallery.core.domain.DownloadState
+import com.mygallery.core.domain.DuplicateGroup
 import com.mygallery.core.domain.GalleryAlbum
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.Person
@@ -19,6 +22,9 @@ import com.mygallery.core.domain.RecentSearch
 import com.mygallery.core.domain.SearchFilter
 import com.mygallery.core.domain.SearchRequest
 import com.mygallery.core.domain.SearchSuggestion
+import com.mygallery.core.domain.StorageInsights
+import com.mygallery.core.domain.isTimeCapsuleHidden
+import com.mygallery.core.domain.requireFutureCapsuleDate
 import com.mygallery.core.domain.buildAlbums
 import com.mygallery.core.domain.dayDateRange
 import com.mygallery.core.domain.isNewEditedCopy
@@ -28,6 +34,7 @@ import com.mygallery.core.domain.monthlyMemoryItems
 import com.mygallery.core.domain.onThisDayItems
 import com.mygallery.core.domain.parsePeopleQuery
 import com.mygallery.core.domain.suggestedSearches as buildSuggestedSearches
+import com.mygallery.core.tdlib.SavedMessagesArchive
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.VisibleMediaDownload
 import com.mygallery.data.repository.GalleryRepository
@@ -48,6 +55,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
+
+private const val ONE_MEGABYTE = 1024L * 1024L
 
 data class LibraryUiState(
     val items: List<MediaItem> = emptyList(),
@@ -74,6 +83,17 @@ data class LibraryUiState(
     val message: String? = null,
     val canPostDocuments: Boolean? = null,
     val editingItem: MediaItem? = null,
+    val capsuleItems: List<MediaItem> = emptyList(),
+    val cleanerActive: Boolean = false,
+    val cleanerCandidates: List<CleanerCandidate> = emptyList(),
+    val cleanerGroups: List<DuplicateGroup> = emptyList(),
+    val cleanerReview: CleanerReview = CleanerReview(),
+    val cleanerSkippedCount: Int = 0,
+    val cleanerConfirmationVisible: Boolean = false,
+    val portableArchives: List<SavedMessagesArchive> = emptyList(),
+    val portableProgress: Int? = null,
+    val storageInsights: StorageInsights? = null,
+    val cacheLimitMegabytes: String = "",
 )
 
 /** Search is a snapshot, so reapply the current Room visibility decisions before displaying it. */
@@ -81,8 +101,10 @@ val LibraryUiState.visibleSearchResults: List<MediaItem>
     get() {
         val hiddenIds = (lockedItems + trashedItems).map { it.id }.toSet()
         val visibleIds = items.map { it.id }.toSet()
+        val now = System.currentTimeMillis()
         return searchResults.filter { result ->
             result.id !in hiddenIds && !result.isLocked && result.trashedAt == 0L &&
+                !isTimeCapsuleHidden(result.capsuleUntil, now) &&
                 (visibleIds.isEmpty() || result.id in visibleIds)
         }
     }
@@ -96,6 +118,8 @@ class LibraryViewModel @Inject constructor(
     private val photoEditor: PhotoEditor,
     private val fileActions: MediaFileActions,
     private val customAlbumStore: CustomAlbumStore,
+    private val cleanerManager: CleanerManager,
+    private val portableLibraryManager: PortableLibraryManager,
     @ApplicationContext private val context: android.content.Context,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(LibraryUiState())
@@ -149,6 +173,11 @@ class LibraryViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            repository.observeCapsuleItems().collect { capsuleItems ->
+                mutableState.update { it.copy(capsuleItems = capsuleItems) }
+            }
+        }
+        viewModelScope.launch {
             repository.observeLockedItems().collect { lockedItems ->
                 mutableState.update { it.copy(lockedItems = lockedItems) }
             }
@@ -168,6 +197,7 @@ class LibraryViewModel @Inject constructor(
                 mutableState.update { it.copy(backupSettings = settings) }
             }
         }
+        refreshStorage()
     }
 
     private fun albumsFor(
@@ -186,10 +216,13 @@ class LibraryViewModel @Inject constructor(
             state.visibleSearchResults + state.onThisDay + state.memories)
             .distinctBy { it.id }
 
-    private fun visibleSelectionItems(state: LibraryUiState): List<MediaItem> =
-        selectionItems(state).filter { item ->
-            item.trashedAt == 0L && (!item.isLocked || state.unlocked)
+    private fun visibleSelectionItems(state: LibraryUiState): List<MediaItem> {
+        val now = System.currentTimeMillis()
+        return selectionItems(state).filter { item ->
+            item.trashedAt == 0L && !isTimeCapsuleHidden(item.capsuleUntil, now) &&
+                (!item.isLocked || state.unlocked)
         }
+    }
 
     fun createAlbum(title: String, itemIds: Set<String>) {
         val state = mutableState.value
@@ -311,6 +344,7 @@ class LibraryViewModel @Inject constructor(
         tdlibController.setVisibleItems(
             items.filter {
                 !it.isPlaceholder && it.trashedAt == 0L &&
+                    !isTimeCapsuleHidden(it.capsuleUntil) &&
                     (mutableState.value.unlocked || !it.isLocked)
             }.distinctBy { it.id }.map { item ->
                 VisibleMediaDownload(
@@ -473,9 +507,10 @@ class LibraryViewModel @Inject constructor(
             val alreadySelected = id in state.selectedIds
             val item = selectionItems(state).firstOrNull { it.id == id }
             if (!alreadySelected &&
-                (item == null || item.trashedAt != 0L || item.isLocked && !state.unlocked)
+                (item == null || item.trashedAt != 0L || isTimeCapsuleHidden(item.capsuleUntil) ||
+                    item.isLocked && !state.unlocked)
             ) {
-                return@update
+                return@update state
             }
             // Deselecting is always allowed, including a stale row hidden by a newer lock/trash update.
             state.copy(
@@ -506,8 +541,11 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun restoreFromTrash(id: String) = runAction {
-        val item = findItem(id) ?: return@runAction
+        val item = findAnyItem(id) ?: return@runAction
         if (item.trashedAt == 0L) return@runAction
+        if (item.isLocked && !mutableState.value.unlocked) {
+            throw SecurityException("Unlock the locked folder before restoring this photo.")
+        }
         if (!isTrashRecoveryAvailable(item.trashedAt)) {
             throw IllegalStateException("The 30-day trash recovery period has elapsed.")
         }
@@ -529,8 +567,11 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun removeFromLockedFolder(id: String) = runAction {
-        val item = findItem(id) ?: return@runAction
+        val item = findAnyItem(id) ?: return@runAction
         if (!item.isLocked) return@runAction
+        if (!mutableState.value.unlocked) {
+            throw SecurityException("Unlock the locked folder before changing its lock.")
+        }
         repository.setLocked(id, false)
     }
 
@@ -642,8 +683,185 @@ class LibraryViewModel @Inject constructor(
         mutableState.update { it.copy(selectedIds = emptySet()) }
     }
 
+    fun startCleaner() {
+        val items = mutableState.value.items
+        if (items.isEmpty()) {
+            mutableState.update { it.copy(message = "There are no visible photos to analyze.") }
+            return
+        }
+        mutableState.update {
+            it.copy(
+                cleanerActive = true,
+                cleanerCandidates = emptyList(),
+                cleanerGroups = emptyList(),
+                cleanerReview = CleanerReview(),
+                cleanerSkippedCount = 0,
+                cleanerConfirmationVisible = false,
+            )
+        }
+        runAction {
+            val analysis = cleanerManager.analyze(items)
+            mutableState.update { state ->
+                state.copy(
+                    cleanerCandidates = analysis.candidates,
+                    cleanerGroups = analysis.duplicateGroups,
+                    cleanerSkippedCount = analysis.skippedCount,
+                    message = if (analysis.candidates.isEmpty()) {
+                        "No duplicate or likely blurred photos were found${if (analysis.skippedCount > 0) "; ${analysis.skippedCount} photo(s) could not be read" else ""}."
+                    } else {
+                        "Review ${analysis.candidates.size} photo(s). Swipes do not delete anything."
+                    },
+                )
+            }
+        }
+    }
+
+    fun setCleanerDecision(itemId: String, decision: CleanerDecision) {
+        mutableState.update { state ->
+            if (state.cleanerCandidates.none { it.item.id == itemId }) state else {
+                state.copy(cleanerReview = state.cleanerReview.withDecision(itemId, decision))
+            }
+        }
+    }
+
+    fun requestCleanerConfirmation() {
+        val state = mutableState.value
+        if (state.cleanerReview.removalIds(confirmationGranted = true).isEmpty()) {
+            mutableState.update { it.copy(message = "Swipe or choose Remove on at least one photo first.") }
+            return
+        }
+        mutableState.update { it.copy(cleanerConfirmationVisible = true) }
+    }
+
+    fun confirmCleaner() = runAction {
+        val state = mutableState.value
+        if (!state.cleanerConfirmationVisible) return@runAction
+        val count = cleanerManager.confirmCleaner(
+            review = state.cleanerReview,
+            confirmationGranted = true,
+            candidateIds = state.cleanerCandidates.map { it.item.id }.toSet(),
+        )
+        mutableState.update {
+            it.copy(
+                cleanerConfirmationVisible = false,
+                cleanerActive = false,
+                cleanerCandidates = emptyList(),
+                cleanerGroups = emptyList(),
+                cleanerReview = CleanerReview(),
+                message = "Moved $count photo(s) to Trash. Nothing was permanently deleted.",
+            )
+        }
+    }
+
+    fun cancelCleanerConfirmation() = mutableState.update { it.copy(cleanerConfirmationVisible = false) }
+
+    fun closeCleaner() = mutableState.update {
+        it.copy(
+            cleanerActive = false,
+            cleanerCandidates = emptyList(),
+            cleanerGroups = emptyList(),
+            cleanerReview = CleanerReview(),
+            cleanerConfirmationVisible = false,
+        )
+    }
+
+    fun setTimeCapsule(id: String, hideUntil: Long) = runAction {
+        val item = findAnyItem(id)
+            ?: throw IllegalStateException("The photo is no longer available.")
+        if (item.trashedAt != 0L) throw IllegalStateException("Restore this photo before changing its capsule.")
+        if (item.isLocked && !mutableState.value.unlocked) {
+            throw SecurityException("Unlock the locked folder before changing its capsule.")
+        }
+        if (hideUntil > 0L) requireFutureCapsuleDate(hideUntil, System.currentTimeMillis())
+        repository.setCapsuleUntil(id, hideUntil)
+        mutableState.update {
+            it.copy(
+                selectedIds = it.selectedIds - id,
+                message = if (hideUntil == 0L) "Time capsule removed." else "Photo hidden until the selected future date.",
+            )
+        }
+    }
+
+    fun clearTimeCapsule(id: String) = setTimeCapsule(id, 0L)
+
+    fun exportPortable() = runAction {
+        val result = portableLibraryManager.exportLibrary { progress ->
+            mutableState.update { it.copy(portableProgress = progress) }
+        }
+        mutableState.update { state ->
+            state.copy(
+                portableProgress = null,
+                portableArchives = (state.portableArchives + result.archive).distinctBy { it.messageId },
+                message = "Exported ${result.photoCount} photo(s) as a verified ${result.archiveBytes}-byte archive to Saved Messages.",
+            )
+        }
+    }
+
+    fun refreshPortableArchives() = runAction {
+        val archives = portableLibraryManager.listArchives()
+        mutableState.update { it.copy(portableArchives = archives) }
+    }
+
+    fun restorePortable(archive: SavedMessagesArchive) = runAction {
+        val result = portableLibraryManager.restoreArchive(archive)
+        mutableState.update {
+            it.copy(
+                portableProgress = null,
+                message = "Verified and restored ${result.photoCount} photo(s) and ${result.customAlbumCount} custom album(s).",
+            )
+        }
+    }
+
+    fun refreshStorage() {
+        viewModelScope.launch {
+            try {
+                val insights = portableLibraryManager.storageInsights()
+                val limit = portableLibraryManager.cacheLimitBytes()
+                mutableState.update {
+                    it.copy(
+                        storageInsights = insights,
+                        cacheLimitMegabytes = if (limit == 0L) "" else (limit / ONE_MEGABYTE).toString(),
+                    )
+                }
+            } catch (error: Exception) {
+                mutableState.update { it.copy(message = error.message ?: "Storage insights are unavailable.") }
+            }
+        }
+    }
+
+    fun setCacheLimit(megabytes: Long) {
+        require(megabytes >= 0L && megabytes <= Long.MAX_VALUE / ONE_MEGABYTE) {
+            "Enter a valid cache limit."
+        }
+        runAction {
+            portableLibraryManager.setCacheLimitBytes(megabytes * ONE_MEGABYTE)
+            refreshStorage()
+            mutableState.update { it.copy(message = if (megabytes == 0L) "Cache limit disabled." else "Cache limit saved.") }
+        }
+    }
+
+    fun enforceCacheLimit() = runAction {
+        val result = portableLibraryManager.enforceCacheLimit()
+        refreshStorage()
+        mutableState.update {
+            it.copy(
+                message = if (result.overLimit) {
+                    "The limit is still exceeded; no unsafe files were deleted."
+                } else {
+                    "Deleted ${result.deletedFiles} eligible cache file(s), freeing ${result.deletedBytes} bytes."
+                },
+            )
+        }
+    }
+
+    private fun findAnyItem(id: String): MediaItem? = mutableState.value.let { state ->
+        (selectionItems(state) + state.capsuleItems).firstOrNull { it.id == id }
+    }
+
     private fun findItem(id: String): MediaItem? = mutableState.value.let { state ->
-        selectionItems(state).firstOrNull { it.id == id && (!it.isLocked || state.unlocked) }
+        findAnyItem(id)?.takeIf {
+            !isTimeCapsuleHidden(it.capsuleUntil) && (!it.isLocked || state.unlocked)
+        }
     }
 
     private fun runAction(block: suspend () -> Unit) {

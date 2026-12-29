@@ -11,27 +11,27 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface MediaDao {
-    @Query("SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC, message_id DESC")
+    @Query("SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) ORDER BY taken_at DESC, message_id DESC")
     fun observePagedItems(): PagingSource<Int, MediaItemEntity>
 
-    @Query("SELECT * FROM media_items WHERE id = :id AND is_locked = 0 AND trashed_at = 0")
+    @Query("SELECT * FROM media_items WHERE id = :id AND is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER)))")
     fun observeItem(id: String): Flow<MediaItemEntity?>
 
     @Query(
-        "SELECT * FROM media_items WHERE id = :id AND trashed_at = 0 " +
+        "SELECT * FROM media_items WHERE id = :id AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) " +
             "AND (:includeLocked = 1 OR is_locked = 0)",
     )
     fun observeItemWithAccess(id: String, includeLocked: Boolean): Flow<MediaItemEntity?>
 
     /** Lightweight dates and stable IDs let the timeline address unloaded Paging placeholders. */
-    @Query("SELECT id, message_id, taken_at, kind FROM media_items WHERE is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC, message_id DESC")
+    @Query("SELECT id, message_id, taken_at, kind FROM media_items WHERE is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) ORDER BY taken_at DESC, message_id DESC")
     fun observeTimelineMetadata(): Flow<List<TimelineMetadataEntity>>
 
     /** Cloud state updates independently of the timeline's date grouping. */
     @Query(
         "SELECT id, message_id, taken_at, kind, local_path, download_state, remote_file_id, tdlib_file_id, " +
             "thumbnail_path, thumbnail_remote_file_id, thumbnail_file_id, thumbnail_download_state " +
-            "FROM media_items WHERE is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC, message_id DESC",
+            "FROM media_items WHERE is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) ORDER BY taken_at DESC, message_id DESC",
     )
     fun observeCloudMetadata(): Flow<List<CloudMetadataEntity>>
 
@@ -39,15 +39,19 @@ interface MediaDao {
     @Query(
         "SELECT id, message_id, taken_at, kind, local_path, download_state, remote_file_id, tdlib_file_id, " +
             "thumbnail_path, thumbnail_remote_file_id, thumbnail_file_id, thumbnail_download_state, minithumbnail " +
-            "FROM media_items WHERE is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC, message_id DESC",
+            "FROM media_items WHERE is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) ORDER BY taken_at DESC, message_id DESC",
     )
     fun observeDiscoveryMetadata(): Flow<List<DiscoveryMetadataEntity>>
 
-    @Query("SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC, message_id DESC")
+    @Query("SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) ORDER BY taken_at DESC, message_id DESC")
     fun observeLibraryItems(): Flow<List<MediaItemEntity>>
 
-    @Query("SELECT * FROM media_items WHERE is_favorite = 1 AND is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC")
+    @Query("SELECT * FROM media_items WHERE is_favorite = 1 AND is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) ORDER BY taken_at DESC")
     fun observeFavoriteItems(): Flow<List<MediaItemEntity>>
+
+    /** Explicit capsule review only; locked rows are filtered by the unlocked UI state. */
+    @Query("SELECT * FROM media_items WHERE trashed_at = 0 AND capsule_until > (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER)) ORDER BY capsule_until ASC")
+    fun observeCapsuleItems(): Flow<List<MediaItemEntity>>
 
     @Query("SELECT * FROM media_items WHERE is_locked = 1 ORDER BY taken_at DESC")
     fun observeLockedItems(): Flow<List<MediaItemEntity>>
@@ -59,7 +63,7 @@ interface MediaDao {
     suspend fun trashedItems(): List<MediaItemEntity>
 
     @Query(
-        "SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 " +
+        "SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) " +
             "AND (:query = '' OR caption LIKE :pattern OR file_name LIKE :pattern OR " +
             "local_path LIKE :pattern OR remote_file_id LIKE :pattern OR id LIKE :pattern OR " +
             "CAST(tdlib_file_id AS TEXT) LIKE :pattern OR CAST(message_id AS TEXT) LIKE :pattern OR " +
@@ -76,7 +80,7 @@ interface MediaDao {
     ): Flow<List<MediaItemEntity>>
 
     @Query(
-        "SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 " +
+        "SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) " +
             "AND (:fromTime = 0 OR taken_at >= :fromTime) " +
             "AND (:toTime = 0 OR taken_at <= :toTime) " +
             "AND (" +
@@ -135,8 +139,19 @@ interface MediaDao {
         }
     }
 
-    @Query("SELECT * FROM media_items WHERE id IN (:ids) AND is_locked = 0")
+    @Query("SELECT * FROM media_items WHERE id IN (:ids) AND is_locked = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER)))")
     suspend fun itemsByIds(ids: List<String>): List<MediaItemEntity>
+
+    /** Explicit export includes capsules, but never locked or trashed rows. */
+    @Query("SELECT * FROM media_items WHERE trashed_at = 0 AND is_locked = 0 ORDER BY taken_at DESC")
+    suspend fun itemsForPortableExport(): List<MediaItemEntity>
+
+    /** Storage accounting includes every non-trashed row, including locked and capsule-hidden rows. */
+    @Query("SELECT * FROM media_items WHERE trashed_at = 0 ORDER BY taken_at DESC")
+    suspend fun itemsForStorage(): List<MediaItemEntity>
+
+    @Query("SELECT * FROM media_items WHERE id = :id")
+    suspend fun itemById(id: String): MediaItemEntity?
 
     @Query("SELECT * FROM media_items WHERE smart_status = 'PENDING' AND local_path IS NOT NULL ORDER BY taken_at DESC LIMIT :limit")
     suspend fun pendingSmartItems(limit: Int): List<MediaItemEntity>
@@ -222,6 +237,13 @@ interface MediaDao {
     @Query("UPDATE media_items SET is_locked = :locked WHERE id = :id")
     suspend fun setLocked(id: String, locked: Boolean)
 
+    @Query("UPDATE media_items SET capsule_until = :capsuleUntil WHERE id = :id AND trashed_at = 0")
+    suspend fun setCapsuleUntil(id: String, capsuleUntil: Long): Int
+
+    /** Invalidates time-based observers when a capsule expires without changing its value. */
+    @Query("UPDATE media_items SET capsule_until = capsule_until WHERE capsule_until > 0 AND capsule_until <= :now")
+    suspend fun touchDueCapsules(now: Long): Int
+
     @Query("UPDATE media_items SET trashed_at = :trashedAt WHERE id = :id AND trashed_at = 0")
     suspend fun moveToTrash(id: String, trashedAt: Long): Int
 
@@ -235,6 +257,21 @@ interface MediaDao {
     /** Editor copies are new rows; replacement could silently overwrite the source or another copy. */
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertLocalItem(item: MediaItemEntity)
+
+    /** Import is transactional; an existing identical deterministic restore is idempotent. */
+    @Transaction
+    suspend fun importPortableItems(items: List<MediaItemEntity>) {
+        items.forEach { item ->
+            val existing = itemById(item.id)
+            if (existing == null) {
+                insertLocalItem(item)
+            } else {
+                require(existing.isSamePortableRestore(item)) {
+                    "A different portable item already uses this ID."
+                }
+            }
+        }
+    }
 
     @Query("SELECT * FROM media_items WHERE chat_id = :chatId")
     suspend fun itemsForChat(chatId: Long): List<MediaItemEntity>
@@ -305,6 +342,18 @@ interface MediaDao {
         width: Int,
         height: Int,
     )
+
+    @Query("UPDATE media_items SET local_path = NULL, download_state = 'NOT_DOWNLOADED' WHERE local_path = :path")
+    suspend fun clearLocalPath(path: String)
+
+    @Query("UPDATE media_items SET thumbnail_path = NULL, thumbnail_download_state = 'NOT_DOWNLOADED' WHERE thumbnail_path = :path")
+    suspend fun clearThumbnailPath(path: String)
+
+    @Transaction
+    suspend fun clearCachePaths(path: String) {
+        clearLocalPath(path)
+        clearThumbnailPath(path)
+    }
 
     @Query("UPDATE media_items SET download_state = :state WHERE tdlib_file_id = :fileId")
     suspend fun markDownloadFailed(fileId: Int, state: DownloadState)

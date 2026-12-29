@@ -2,6 +2,7 @@ package com.mygallery.feature.ui.library
 
 import android.Manifest
 import android.app.Activity
+import android.app.DatePickerDialog
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
@@ -25,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import java.util.Calendar
 
 /** Shared multi-select actions for the data-driven library destinations. */
 @Composable
@@ -89,6 +91,26 @@ internal fun LibrarySelectionActions(
                         }
                         TextButton(onClick = { viewModel.startEdit(item) }) { Text("Edit") }
                         TextButton(onClick = { viewModel.lockItem(item.id) }) { Text("Lock") }
+                        TextButton(
+                            onClick = {
+                                activity?.let { host ->
+                                    val initial = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, 1) }
+                                    DatePickerDialog(
+                                        host,
+                                        { _, year, month, day ->
+                                            val hideUntil = Calendar.getInstance().apply {
+                                                set(year, month, day, 23, 59, 59)
+                                                set(Calendar.MILLISECOND, 999)
+                                            }.timeInMillis
+                                            viewModel.setTimeCapsule(item.id, hideUntil)
+                                        },
+                                        initial.get(Calendar.YEAR),
+                                        initial.get(Calendar.MONTH),
+                                        initial.get(Calendar.DAY_OF_MONTH),
+                                    ).show()
+                                }
+                            },
+                        ) { Text("Time capsule") }
                     }
                     TextButton(
                         onClick = viewModel::moveSelectedToTrash,

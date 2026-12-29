@@ -61,6 +61,8 @@ data class MediaItem(
     val smartAttempts: Int = 0,
     val smartNextAttemptAt: Long = 0L,
     val smartError: String = "",
+    /** Zero is visible; a future value hides the item until that epoch millisecond. */
+    val capsuleUntil: Long = 0L,
 )
 
 data class TimelineMetadata(

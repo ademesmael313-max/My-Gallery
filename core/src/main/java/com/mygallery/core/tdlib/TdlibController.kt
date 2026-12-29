@@ -1,5 +1,6 @@
 package com.mygallery.core.tdlib
 
+import com.mygallery.core.domain.PortableArchiveReference
 import kotlinx.coroutines.flow.StateFlow
 
 enum class TdlibStatus {
@@ -46,6 +47,15 @@ data class ChannelSyncState(
     val indexedCount: Int = 0,
     val totalMessages: Int? = null,
     val message: String? = null,
+)
+
+/** A Saved Messages document location and its authenticated portable-archive identity. */
+data class SavedMessagesArchive(
+    val chatId: Long,
+    val messageId: Long,
+    val reference: PortableArchiveReference,
+    val byteCount: Long,
+    val remoteFileId: String = "",
 )
 
 /** App-module TDLib implementation is bound to this contract for feature ViewModels. */
@@ -112,6 +122,26 @@ interface TdlibController {
     suspend fun downloadOriginal(fileId: Int): String? {
         throw UnsupportedOperationException("TDLib download is not available.")
     }
+
+    /** Resolves a persistent remote unique ID when the process-local file ID is no longer known. */
+    suspend fun downloadOriginalByRemoteId(remoteFileId: String): String? {
+        throw UnsupportedOperationException("TDLib remote-ID download is not available.")
+    }
+
+    /** Uploads actual archive bytes to the current user's Saved Messages private chat. */
+    suspend fun uploadSavedMessagesArchive(
+        path: String,
+        archiveId: String,
+        sha256: String,
+    ): SavedMessagesArchive = throw UnsupportedOperationException("Saved Messages upload is not available.")
+
+    /** Lists only documents carrying the exact portable-archive caption marker. */
+    suspend fun listSavedMessagesArchives(): List<SavedMessagesArchive> =
+        throw UnsupportedOperationException("Saved Messages recovery is not available.")
+
+    /** Downloads and returns a complete local archive; callers must verify its hash before import. */
+    suspend fun downloadSavedMessagesArchive(archive: SavedMessagesArchive): String =
+        throw UnsupportedOperationException("Saved Messages download is not available.")
 
     /** Logs out of TDLib and clears the local gallery and synchronization cache. */
     fun logout()

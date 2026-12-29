@@ -70,6 +70,46 @@ class CustomAlbumStore @Inject constructor(
         publish()
     }
 
+    /** Merges verified portable custom albums without overwriting a local album with the same ID. */
+    @Synchronized
+    fun restoreAlbums(albums: List<GalleryAlbum>) {
+        val merged = readAlbums().associateBy { it.id }.toMutableMap()
+        albums.filter { it.id.startsWith("custom:") && !it.id.contains(',') }.forEach { incoming ->
+            val clean = incoming.copy(itemIds = incoming.itemIds.filter { it.isNotBlank() }.distinct())
+            val current = merged[clean.id]
+            merged[clean.id] = if (current == null) {
+                clean
+            } else {
+                current.copy(itemIds = (current.itemIds + clean.itemIds).distinct())
+            }
+        }
+        if (merged.isEmpty()) return
+        val editor = preferences.edit().putString(KEY_ALBUM_IDS, merged.keys.sorted().joinToString(","))
+        merged.values.forEach { album ->
+            editor.putString(titleKey(album.id), album.title)
+                .putString(membersKey(album.id), album.itemIds.joinToString(","))
+        }
+        check(editor.commit()) { "Restored albums could not be saved on this device." }
+        publish()
+    }
+
+    /** Restores an exact snapshot after a failed multi-step portable import. */
+    @Synchronized
+    fun restoreSnapshot(albums: List<GalleryAlbum>) {
+        val desired = albums.associateBy { it.id }
+        val current = readAlbums()
+        val editor = preferences.edit().putString(KEY_ALBUM_IDS, desired.keys.sorted().joinToString(","))
+        current.filter { it.id !in desired }.forEach { album ->
+            editor.remove(titleKey(album.id)).remove(membersKey(album.id))
+        }
+        desired.values.forEach { album ->
+            editor.putString(titleKey(album.id), album.title)
+                .putString(membersKey(album.id), album.itemIds.joinToString(","))
+        }
+        check(editor.commit()) { "The previous album snapshot could not be restored." }
+        publish()
+    }
+
     private fun publish() {
         mutableAlbums.value = readAlbums()
     }
