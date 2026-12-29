@@ -1,0 +1,26 @@
+# Android / Gradle
+*.iml
+.idea/
+.gradle/
+build/
+**/build/
+.cxx/
+.externalNativeBuild/
+captures/
+.DS_Store
+
+# Local machine configuration and credentials
+local.properties
+app/local.properties
+
+# Generated TDLib Java/JNI outputs (reproduce them with docs/TDLIB.md)
+app/src/main/jniLibs/
+app/src/main/java/org/drinkless/
+tdlib/
+
+# Build artifacts
+*.apk
+*.aab
+*.apks
+
+# Room schemas are source-controlled intentionally
