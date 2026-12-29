@@ -1,15 +1,26 @@
 package com.mygallery.tdlib
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.os.Build
+import com.mygallery.core.domain.DownloadState
+import com.mygallery.core.tdlib.ChannelSyncState
+import com.mygallery.core.tdlib.ChannelSyncStatus
 import com.mygallery.core.tdlib.FloodWaitPolicy
+import com.mygallery.core.tdlib.resolveHistoryCursor
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.TdlibState
 import com.mygallery.core.tdlib.TdlibStatus
+import com.mygallery.data.local.MediaDao
+import com.mygallery.data.local.MediaItemEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,24 +49,53 @@ import javax.inject.Singleton
 class AndroidTdlibController @Inject constructor(
     @ApplicationContext private val context: Context,
     private val config: TdlibConfig,
+    private val mediaDao: MediaDao,
 ) : TdlibController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = AtomicBoolean(false)
+    private val initializing = AtomicBoolean(false)
     private val closeRequested = AtomicBoolean(false)
+    private val logoutInProgress = AtomicBoolean(false)
     private val parametersSent = AtomicBoolean(false)
     private val requestIds = AtomicLong(0L)
     private val pendingRequests = ConcurrentHashMap<String, PendingRequest>()
     private val mutableState = MutableStateFlow(TdlibState())
+    private val mutableSyncState = MutableStateFlow(ChannelSyncState())
 
     override val state: StateFlow<TdlibState> = mutableState.asStateFlow()
+    override val syncState: StateFlow<ChannelSyncState> = mutableSyncState.asStateFlow()
 
     @Volatile
     private var clientId: Int? = null
 
+    @Volatile
+    private var channelId: Long? = null
+
+    @Volatile
+    private var readyHandledForClient: Int? = null
+
+    private var receiveJob: Job? = null
+    private var syncJob: Job? = null
+    private var downloadWorkersJob: Job? = null
+    private val downloadWorkersStarted = AtomicBoolean(false)
+    private val downloadQueue = Channel<DownloadRequest>(Channel.UNLIMITED)
+    private val downloadRequested = ConcurrentHashMap<Int, Boolean>()
+
     override fun start() {
-        if (closeRequested.get() || !started.compareAndSet(false, true)) return
+        if (closeRequested.get() || logoutInProgress.get()) return
+        if (started.get() && mutableState.value.status != TdlibStatus.CLOSED) return
+        if (!initializing.compareAndSet(false, true)) return
+        started.set(true)
+        parametersSent.set(false)
+        readyHandledForClient = null
         mutableState.value = TdlibState(status = TdlibStatus.STARTING)
-        scope.launch { initialize() }
+        scope.launch {
+            try {
+                initialize()
+            } finally {
+                initializing.set(false)
+            }
+        }
     }
 
     private suspend fun initialize() {
@@ -72,13 +112,18 @@ class AndroidTdlibController @Inject constructor(
         }
 
         try {
+            // Let the previous receive loop finish before creating a client after logout.
+            receiveJob?.join()
+            receiveJob = null
             // JsonClient also loads this library in its static initializer. Loading it here
-            // lets us catch a missing/ incompatible ABI before touching any native method.
+            // lets us catch a missing/incompatible ABI before touching any native method.
             System.loadLibrary("tdjsonjava")
             val id = JsonClient.createClientId()
             clientId = id
-            scope.launch { receiveLoop(id) }
-            sendRequest(
+            channelId = null
+            receiveJob = scope.launch { receiveLoop(id) }
+            ensureDownloadWorkers()
+            sendFireAndForget(
                 id,
                 JSONObject()
                     .put("@type", "getOption")
@@ -95,33 +140,61 @@ class AndroidTdlibController @Inject constructor(
 
     private suspend fun receiveLoop(id: Int) {
         try {
-            while (currentCoroutineContext().isActive) {
+            while (currentCoroutineContext().isActive && clientId == id) {
                 // receive is blocking, but only this single thread may call it concurrently.
                 val json = JsonClient.receive(1.0) ?: continue
-                val update = JSONObject(json)
-                val extra = update.optString("@extra", "")
-                val pending = if (extra.isEmpty()) null else pendingRequests[extra]
-
-                when (update.optString("@type", "")) {
-                    "updateAuthorizationState" -> {
-                        handleAuthorization(update.getJSONObject("authorization_state"), id)
-                    }
-                    "error" -> handleError(update, id, extra, pending)
-                    else -> if (extra.isNotEmpty()) {
-                        // A non-error response completes the request, including Ok responses.
-                        pendingRequests.remove(extra)
-                    }
-                }
+                dispatchUpdate(JSONObject(json), id)
             }
         } catch (error: JSONException) {
-            fail("TDLib returned an invalid JSON response.")
+            if (currentCoroutineContext().isActive && clientId == id) {
+                fail("TDLib returned an invalid JSON response.")
+            }
         } catch (error: Exception) {
-            if (currentCoroutineContext().isActive) {
+            if (currentCoroutineContext().isActive && clientId == id) {
                 fail("TDLib update loop stopped: ${error.message ?: error.javaClass.simpleName}")
             }
         } catch (error: LinkageError) {
-            if (currentCoroutineContext().isActive) {
+            if (currentCoroutineContext().isActive && clientId == id) {
                 fail("TDLib native update loop stopped: ${error.message ?: "linkage error"}")
+            }
+        }
+    }
+
+    private fun dispatchUpdate(update: JSONObject, id: Int) {
+        val extra = update.optString("@extra", "")
+        if (extra.isNotEmpty()) {
+            val pending = pendingRequests[extra]
+            if (update.optString("@type", "") == "error") {
+                handleError(update, id, extra, pending)
+            } else {
+                pendingRequests.remove(extra)?.result?.complete(update)
+            }
+            return
+        }
+
+        when (update.optString("@type", "")) {
+            "updateAuthorizationState" ->
+                handleAuthorization(update.getJSONObject("authorization_state"), id)
+            "updateNewMessage" -> update.optJSONObject("message")?.let(::onNewMessage)
+            "updateMessageContent", "updateMessageEdited" -> {
+                val chatId = update.optLong("chat_id", 0L)
+                val messageId = update.optLong("message_id", 0L)
+                onMessageChanged(chatId, messageId)
+            }
+            "updateDeleteMessages" -> onMessagesDeleted(update)
+            "updateFile" -> update.optJSONObject("file")?.let { onFileUpdated(it, id) }
+            "updateChatJoinResult" -> {
+                val result = update.optJSONObject("result")
+                when (result?.optString("@type", "")) {
+                    "chatJoinRequestResultApproved" -> {
+                        if (update.optLong("chat_id", 0L) != 0L) syncChannel()
+                    }
+                    "chatJoinRequestResultDeclined" -> mutableSyncState.value =
+                        mutableSyncState.value.copy(
+                            status = ChannelSyncStatus.ERROR,
+                            message = "The channel join request was declined.",
+                        )
+                }
             }
         }
     }
@@ -136,23 +209,43 @@ class AndroidTdlibController @Inject constructor(
             "authorizationStateWaitPassword" -> TdlibStatus.WAITING_FOR_PASSWORD
             "authorizationStateReady" -> TdlibStatus.READY
             "authorizationStateLoggingOut" -> TdlibStatus.LOGGING_OUT
-            "authorizationStateClosing", "authorizationStateClosed" -> TdlibStatus.CLOSING
+            "authorizationStateClosing" -> TdlibStatus.CLOSING
+            "authorizationStateClosed" -> TdlibStatus.CLOSED
             else -> TdlibStatus.AUTHENTICATING
         }
-        val closed = type == "authorizationStateClosed"
         mutableState.value = TdlibState(
-            status = if (closed) TdlibStatus.CLOSED else status,
+            status = status,
             authorizationState = type.ifEmpty { null },
         )
 
-        if (type == "authorizationStateWaitTdlibParameters" &&
-            parametersSent.compareAndSet(false, true)
-        ) {
-            sendParameters(id)
-        }
-        if (closed) {
-            pendingRequests.clear()
-            clientId = null
+        when (type) {
+            "authorizationStateWaitTdlibParameters" -> {
+                if (parametersSent.compareAndSet(false, true)) sendParameters(id)
+            }
+            "authorizationStateReady" -> {
+                if (readyHandledForClient != id) {
+                    readyHandledForClient = id
+                    syncChannel()
+                }
+            }
+            "authorizationStateLoggingOut" -> syncJob?.cancel()
+            "authorizationStateClosed" -> {
+                clientId = null
+                channelId = null
+                syncJob?.cancel()
+                syncJob = null
+                resetDownloadWorkers()
+                pendingRequests.values.forEach { it.result.cancel() }
+                pendingRequests.clear()
+                mutableSyncState.value = ChannelSyncState()
+                if (logoutInProgress.get()) {
+                    mutableState.value = TdlibState(
+                        status = TdlibStatus.LOGGING_OUT,
+                        authorizationState = type,
+                    )
+                    clearCacheAfterLogout()
+                }
+            }
         }
     }
 
@@ -181,21 +274,52 @@ class AndroidTdlibController @Inject constructor(
             .put("device_model", deviceModel)
             .put("system_version", Build.VERSION.RELEASE)
             .put("application_version", config.applicationVersion.ifBlank { "unknown" })
-        sendRequest(id, request)
+        sendFireAndForget(id, request)
     }
 
-    private fun sendRequest(id: Int, request: JSONObject) {
+    private fun sendFireAndForget(id: Int, body: JSONObject) {
+        scope.launch {
+            try {
+                request(id, body)
+            } catch (error: CancellationException) {
+                // The client was closed or the request was superseded.
+            } catch (error: Exception) {
+                fail("TDLib request failed: ${error.message ?: error.javaClass.simpleName}")
+            } catch (error: LinkageError) {
+                fail("TDLib native request failed: ${error.message ?: "linkage error"}")
+            }
+        }
+    }
+
+    private suspend fun request(
+        id: Int,
+        body: JSONObject,
+        allowFloodWait: Boolean = true,
+    ): JSONObject {
+        if (closeRequested.get()) throw CancellationException("TDLib is closing")
         val extra = "request-${requestIds.incrementAndGet()}"
-        val body = request.put("@extra", extra).toString()
-        pendingRequests[extra] = PendingRequest(body)
+        val pending = PendingRequest(
+            body = body.put("@extra", extra).toString(),
+            result = CompletableDeferred(),
+            allowFloodWait = allowFloodWait,
+        )
+        pendingRequests[extra] = pending
         try {
-            JsonClient.send(id, body)
+            JsonClient.send(id, pending.body)
         } catch (error: Exception) {
             pendingRequests.remove(extra)
+            pending.result.completeExceptionally(error)
             throw error
         } catch (error: LinkageError) {
             pendingRequests.remove(extra)
+            pending.result.completeExceptionally(error)
             throw error
+        }
+        try {
+            return pending.result.await()
+        } finally {
+            // A cancelled caller must not leave a response or retry attached to this request.
+            pendingRequests.remove(extra)
         }
     }
 
@@ -205,34 +329,39 @@ class AndroidTdlibController @Inject constructor(
         extra: String,
         pending: PendingRequest?,
     ) {
+        if (pending == null) return
         val code = error.optInt("code", 0)
         val message = error.optString("message", "TDLib request failed")
         val wait = FloodWaitPolicy.from(code, message)
 
-        if (wait != null && pending != null && extra.isNotEmpty()) {
-            if (pending.retryScheduled.compareAndSet(false, true)) {
-                scope.launch {
-                    // Never tight-loop: honor the server-provided delay before one retry.
-                    delay(FloodWaitPolicy.delayMillis(wait))
-                    if (closeRequested.get()) return@launch
-                    val current = pendingRequests[extra] ?: return@launch
-                    current.retryScheduled.set(false)
-                    try {
-                        JsonClient.send(id, current.body)
-                    } catch (retryError: Exception) {
-                        pendingRequests.remove(extra)
-                        fail("TDLib retry failed: ${retryError.message ?: "request error"}")
-                    } catch (retryError: LinkageError) {
-                        pendingRequests.remove(extra)
-                        fail("TDLib native retry failed: ${retryError.message ?: "linkage error"}")
-                    }
+        if (wait != null && pending.allowFloodWait &&
+            pending.retryScheduled.compareAndSet(false, true)
+        ) {
+            scope.launch {
+                // Never tight-loop: honor the server-provided delay before one retry.
+                delay(FloodWaitPolicy.delayMillis(wait))
+                if (closeRequested.get() || clientId != id) {
+                    pendingRequests.remove(extra)
+                    pending.result.cancel()
+                    return@launch
+                }
+                if (pendingRequests[extra] !== pending) return@launch
+                pending.retryScheduled.set(false)
+                try {
+                    JsonClient.send(id, pending.body)
+                } catch (retryError: Exception) {
+                    pendingRequests.remove(extra)
+                    pending.result.completeExceptionally(retryError)
+                } catch (retryError: LinkageError) {
+                    pendingRequests.remove(extra)
+                    pending.result.completeExceptionally(retryError)
                 }
             }
             return
         }
 
-        if (extra.isNotEmpty()) pendingRequests.remove(extra)
-        fail("TDLib error $code: $message")
+        pendingRequests.remove(extra)
+        pending.result.completeExceptionally(TdlibRequestException(code, message))
     }
 
     private fun fail(message: String) {
@@ -242,8 +371,479 @@ class AndroidTdlibController @Inject constructor(
         )
     }
 
+    override suspend fun submitPhoneNumber(phoneNumber: String) {
+        val number = phoneNumber.trim()
+        require(number.isNotEmpty()) { "Enter your phone number." }
+        val id = requireClient()
+        request(
+            id,
+            JSONObject()
+                .put("@type", "setAuthenticationPhoneNumber")
+                .put("phone_number", number)
+                .put("settings", JSONObject.NULL),
+        )
+    }
+
+    override suspend fun submitAuthenticationCode(code: String) {
+        val value = code.trim()
+        require(value.isNotEmpty()) { "Enter the authentication code." }
+        val id = requireClient()
+        request(
+            id,
+            JSONObject()
+                .put("@type", "checkAuthenticationCode")
+                .put("code", value),
+        )
+    }
+
+    override suspend fun submitPassword(password: String) {
+        require(password.isNotEmpty()) { "Enter your 2-step verification password." }
+        val id = requireClient()
+        request(
+            id,
+            JSONObject()
+                .put("@type", "checkAuthenticationPassword")
+                .put("password", password),
+        )
+    }
+
+    private fun requireClient(): Int = clientId
+        ?: throw IllegalStateException("TDLib is not ready.")
+
+    override fun syncChannel() {
+        if (closeRequested.get() || logoutInProgress.get()) return
+        if (syncJob?.isActive == true) return
+        val id = clientId ?: return
+        syncJob = scope.launch {
+            try {
+                if (config.inviteLink.isBlank()) {
+                    throw IllegalStateException("Add telegram.invite_link to local.properties.")
+                }
+                mutableSyncState.value = ChannelSyncState(
+                    status = ChannelSyncStatus.RESOLVING_CHANNEL,
+                    indexedCount = mediaDao.count(),
+                    message = "Resolving the configured channel…",
+                )
+                val invite = request(
+                    id,
+                    JSONObject()
+                        .put("@type", "checkChatInviteLink")
+                        .put("invite_link", config.inviteLink),
+                )
+                val inviteType = invite.optJSONObject("type")?.optString("@type", "")
+                if (inviteType != "inviteLinkChatTypeChannel") {
+                    throw IllegalStateException("The configured invite link is not for a channel.")
+                }
+                val accessibleChatId = ensureChannelAccess(id, invite)
+                channelId = accessibleChatId
+                mutableSyncState.value = ChannelSyncState(
+                    status = ChannelSyncStatus.SYNCING,
+                    chatId = accessibleChatId,
+                    indexedCount = mediaDao.count(),
+                    message = "Indexing channel photos and image documents…",
+                )
+                syncHistory(id, accessibleChatId)
+                mutableSyncState.value = mutableSyncState.value.copy(
+                    status = ChannelSyncStatus.COMPLETE,
+                    message = "Channel sync complete. New posts appear automatically.",
+                )
+            } catch (error: CancellationException) {
+                if (!closeRequested.get() && !logoutInProgress.get()) {
+                    mutableSyncState.value = mutableSyncState.value.copy(
+                        status = ChannelSyncStatus.IDLE,
+                        message = null,
+                    )
+                }
+                throw error
+            } catch (error: Exception) {
+                mutableSyncState.value = mutableSyncState.value.copy(
+                    status = ChannelSyncStatus.ERROR,
+                    message = error.userMessage(),
+                )
+            } catch (error: LinkageError) {
+                mutableSyncState.value = mutableSyncState.value.copy(
+                    status = ChannelSyncStatus.ERROR,
+                    message = "TDLib native sync failed: ${error.message ?: "linkage error"}",
+                )
+            }
+        }
+    }
+
+    /**
+     * checkChatInviteLink returns chat_id=0 when the user has no access before joining.
+     * Probe a visible chat first, but join directly when TDLib says no chat ID is available.
+     * Only an explicit membership error from the probe causes a join attempt.
+     */
+    private suspend fun ensureChannelAccess(id: Int, invite: JSONObject): Long {
+        val chatId = invite.optLong("chat_id", 0L)
+        if (chatId != 0L) {
+            try {
+                // A successful search proves that history is accessible, even for an empty channel.
+                request(id, historyRequest(chatId, fromMessageId = 0L, limit = 1, filter = PHOTO_FILTER))
+                return chatId
+            } catch (error: TdlibRequestException) {
+                if (!error.requiresMembership()) throw error
+            }
+        }
+
+        val result = request(
+            id,
+            JSONObject()
+                .put("@type", "joinChatByInviteLink")
+                .put("invite_link", config.inviteLink),
+        )
+        return when (result.optString("@type", "")) {
+            "chatJoinResultSuccess" -> {
+                val joinedChatId = result.optLong("chat_id", 0L)
+                if (joinedChatId == 0L) {
+                    throw IllegalStateException("TDLib joined the channel without returning its chat ID.")
+                }
+                joinedChatId
+            }
+            "chatJoinResultRequestSent" ->
+                throw IllegalStateException("Join request sent; waiting for administrator approval.")
+            "chatJoinResultGuardBotApprovalRequired" ->
+                throw IllegalStateException("Guard-bot approval is required to join this channel.")
+            "chatJoinResultDeclined" ->
+                throw IllegalStateException("The channel join request was declined.")
+            else -> throw IllegalStateException("TDLib did not confirm the channel join.")
+        }
+    }
+
+    private suspend fun syncHistory(id: Int, chatId: Long) {
+        for (filter in listOf(PHOTO_FILTER, DOCUMENT_FILTER)) {
+            val saved = mediaDao.syncState(filter)
+            if (saved?.status == "COMPLETE") {
+                // Reconcile the newest page on every ready-state start without discarding the
+                // persisted older-history cursor.
+                fetchHistoryPage(id, chatId, filter, fromMessageId = 0L, persistCursor = false)
+                continue
+            }
+
+            var cursor = saved?.nextFromMessageId ?: 0L
+            val requestedCursors = mutableSetOf<Long>()
+            while (true) {
+                // The server can repeat an inclusive boundary. Never issue the same cursor twice.
+                if (!requestedCursors.add(cursor)) break
+                val page = fetchHistoryPage(
+                    id = id,
+                    chatId = chatId,
+                    filter = filter,
+                    fromMessageId = cursor,
+                    persistCursor = true,
+                    requestedCursors = requestedCursors,
+                )
+                if (page.nextFromMessageId == 0L) break
+                cursor = page.nextFromMessageId
+            }
+        }
+    }
+
+    private suspend fun fetchHistoryPage(
+        id: Int,
+        chatId: Long,
+        filter: String,
+        fromMessageId: Long,
+        persistCursor: Boolean,
+        requestedCursors: Set<Long> = emptySet(),
+    ): HistoryPage {
+        val response = request(
+            id,
+            historyRequest(chatId, fromMessageId, PAGE_SIZE, filter),
+        )
+        val messages = response.optJSONArray("messages")?.messages().orEmpty()
+        val items = messages.mapNotNull { message ->
+            TdlibMessageMapper.toMediaItem(message, expectedChatId = chatId)
+        }
+        val nextCursor = response.optLong("next_from_message_id", 0L)
+        val cursorPosition = resolveHistoryCursor(
+            nextFromMessageId = nextCursor,
+            messageCount = messages.size,
+            cursorAlreadyRequested = nextCursor in requestedCursors,
+        )
+        val complete = cursorPosition.complete
+        val storedCursor = cursorPosition.nextFromMessageId
+        mediaDao.saveBatch(
+            chatId = chatId,
+            items = items,
+            filter = filter,
+            nextCursor = if (persistCursor) storedCursor else null,
+            complete = complete,
+        )
+        items.forEach(::enqueueDownload)
+        val total = response.optInt("total_count", -1).takeIf { it >= 0 }
+        mutableSyncState.value = mutableSyncState.value.copy(
+            status = ChannelSyncStatus.SYNCING,
+            chatId = chatId,
+            indexedCount = mediaDao.count(),
+            totalMessages = total,
+            message = "Indexed ${items.size} messages from this page.",
+        )
+        return HistoryPage(storedCursor, messages.size)
+    }
+
+    private fun historyRequest(
+        chatId: Long,
+        fromMessageId: Long,
+        limit: Int,
+        filter: String,
+    ): JSONObject = JSONObject()
+        .put("@type", "searchChatMessages")
+        .put("chat_id", chatId)
+        .put("topic_id", JSONObject.NULL)
+        .put("query", "")
+        .put("sender_id", JSONObject.NULL)
+        .put("from_message_id", fromMessageId)
+        .put("offset", 0)
+        .put("limit", limit)
+        .put("filter", JSONObject().put("@type", filter))
+
+    private fun onNewMessage(message: JSONObject) {
+        scope.launch {
+            try {
+                indexMessage(message)
+            } catch (error: Exception) {
+                // A malformed live update must not stop the receive loop or background sync.
+            }
+        }
+    }
+
+    private fun onMessageChanged(chatId: Long, messageId: Long) {
+        if (chatId == 0L || messageId == 0L || chatId != channelId) return
+        scope.launch {
+            try {
+                val message = request(
+                    requireClient(),
+                    JSONObject()
+                        .put("@type", "getMessage")
+                        .put("chat_id", chatId)
+                        .put("message_id", messageId),
+                )
+                indexMessage(message)
+            } catch (error: TdlibRequestException) {
+                if (error.code == 404) mediaDao.deleteMessage(chatId, messageId)
+            } catch (error: Exception) {
+                // The next sync/page or a subsequent update can retry this refresh.
+            }
+        }
+    }
+
+    private fun onMessagesDeleted(update: JSONObject) {
+        val chatId = update.optLong("chat_id", 0L)
+        if (chatId == 0L || chatId != channelId) return
+        val ids = update.optJSONArray("message_ids")?.let { array ->
+            buildList<Long> {
+                for (index in 0 until array.length()) {
+                    val messageId = array.optLong(index, 0L)
+                    if (messageId != 0L) add(messageId)
+                }
+            }
+        }.orEmpty()
+        if (ids.isEmpty()) return
+        scope.launch {
+            try {
+                mediaDao.deleteMessages(chatId, ids)
+            } catch (error: Exception) {
+                // Keep the receive loop alive; a later sync can reconcile the deletion.
+            }
+        }
+    }
+
+    private suspend fun indexMessage(message: JSONObject) {
+        if (closeRequested.get() || logoutInProgress.get()) return
+        val chatId = channelId ?: return
+        if (message.optLong("chat_id", 0L) != chatId) return
+        val messageId = message.optLong("id", 0L)
+        if (messageId == 0L) return
+        val item = TdlibMessageMapper.toMediaItem(message, expectedChatId = chatId)
+        mediaDao.saveLiveMessage(chatId, messageId, item)
+        item?.let(::enqueueDownload)
+    }
+
+    private fun enqueueDownload(item: MediaItemEntity) {
+        if (closeRequested.get() || logoutInProgress.get()) return
+        val fileId = item.tdlibFileId
+        if (fileId <= 0) return
+        if (item.localPath != null && File(item.localPath).isFile) return
+        if (downloadRequested.putIfAbsent(fileId, true) != null) return
+        if (downloadQueue.trySend(DownloadRequest(fileId)).isFailure) {
+            downloadRequested.remove(fileId)
+        }
+    }
+
+    private fun resetDownloadWorkers() {
+        downloadWorkersJob?.cancel()
+        downloadWorkersJob = null
+        downloadWorkersStarted.set(false)
+        downloadRequested.clear()
+        while (downloadQueue.tryReceive().isSuccess) {
+            // Discard work belonging to the closed TDLib session.
+        }
+    }
+
+    private fun ensureDownloadWorkers() {
+        if (!downloadWorkersStarted.compareAndSet(false, true)) return
+        downloadWorkersJob = scope.launch {
+            repeat(3) {
+                launch {
+                    for (download in downloadQueue) {
+                        val id = clientId
+                        if (id == null) {
+                            downloadRequested.remove(download.fileId)
+                            continue
+                        }
+                        try {
+                            // Synchronous download keeps each worker bounded and makes completion
+                            // deterministic; updateFile still handles completion from other sources.
+                            val file = request(
+                                id,
+                                JSONObject()
+                                    .put("@type", "downloadFile")
+                                    .put("file_id", download.fileId)
+                                    .put("priority", 1)
+                                    .put("offset", 0L)
+                                    .put("limit", 0L)
+                                    .put("synchronous", true),
+                            )
+                            applyFile(file, id)
+                            // A synchronous response can still be incomplete. Allow a later
+                            // updateFile or sync pass to retry instead of suppressing it forever.
+                            downloadRequested.remove(download.fileId)
+                        } catch (error: CancellationException) {
+                            downloadRequested.remove(download.fileId)
+                            if (!currentCoroutineContext().isActive) return@launch
+                        } catch (error: Exception) {
+                            downloadRequested.remove(download.fileId)
+                            if (clientId == id && !logoutInProgress.get() && !closeRequested.get()) {
+                                mediaDao.markDownloadFailed(download.fileId, DownloadState.FAILED)
+                            }
+                        } catch (error: LinkageError) {
+                            downloadRequested.remove(download.fileId)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun onFileUpdated(file: JSONObject, clientId: Int) {
+        scope.launch {
+            try {
+                applyFile(file, clientId)
+            } catch (error: Exception) {
+                // A single malformed file update must not terminate the receive loop.
+            }
+        }
+    }
+
+    private suspend fun applyFile(file: JSONObject, expectedClientId: Int) {
+        if (clientId != expectedClientId || closeRequested.get() || logoutInProgress.get()) return
+        val fileId = file.optInt("id", 0)
+        val remoteId = file.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
+        val item = when {
+            fileId != 0 -> mediaDao.itemByFileId(fileId)
+            remoteId.isNotEmpty() -> mediaDao.itemByRemoteFileId(remoteId)
+            else -> null
+        } ?: return
+        val local = file.optJSONObject("local") ?: return
+        val path = local.optString("path", "").takeIf { it.isNotEmpty() }
+        val completed = local.optBoolean("is_downloading_completed", false)
+        val active = local.optBoolean("is_downloading_active", false)
+        when {
+            completed && path != null -> {
+                val dimensions = readDimensions(path, item.mimeType)
+                if (fileId != 0) {
+                    mediaDao.updateDownload(
+                        fileId, path, DownloadState.DOWNLOADED, dimensions.first, dimensions.second,
+                    )
+                } else {
+                    mediaDao.updateDownloadByRemoteId(
+                        remoteId, path, DownloadState.DOWNLOADED, dimensions.first, dimensions.second,
+                    )
+                }
+                downloadRequested.remove(fileId)
+            }
+            active -> {
+                val currentPath = path ?: item.localPath
+                if (fileId != 0) {
+                    mediaDao.updateDownload(fileId, currentPath, DownloadState.DOWNLOADING, 0, 0)
+                } else if (remoteId.isNotEmpty()) {
+                    mediaDao.updateDownloadByRemoteId(
+                        remoteId, currentPath, DownloadState.DOWNLOADING, 0, 0,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun readDimensions(path: String, mimeType: String): Pair<Int, Int> {
+        if (!mimeType.startsWith("image/") || !File(path).isFile) return 0 to 0
+        return try {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, options)
+            options.outWidth to options.outHeight
+        } catch (error: Exception) {
+            0 to 0
+        }
+    }
+
+    private fun clearCacheAfterLogout() {
+        scope.launch {
+            try {
+                mediaDao.clearCache()
+                mutableState.value = TdlibState(status = TdlibStatus.CLOSED)
+            } catch (error: Exception) {
+                mutableState.value = TdlibState(
+                    status = TdlibStatus.ERROR,
+                    message = "TDLib logged out, but the local cache could not be cleared: ${error.message}",
+                )
+            } finally {
+                logoutInProgress.set(false)
+            }
+        }
+    }
+
+    override fun logout() {
+        if (!logoutInProgress.compareAndSet(false, true)) return
+        syncJob?.cancel()
+        mutableState.value = TdlibState(
+            status = TdlibStatus.LOGGING_OUT,
+            authorizationState = "authorizationStateLoggingOut",
+        )
+        mutableSyncState.value = ChannelSyncState()
+        scope.launch {
+            val id = clientId
+            if (id == null) {
+                clearCacheAfterLogout()
+                return@launch
+            }
+            var failed = false
+            try {
+                request(
+                    id,
+                    JSONObject().put("@type", "logOut"),
+                    allowFloodWait = false,
+                )
+                // authorizationStateClosed performs the cache clear after TDLib confirms logout.
+            } catch (error: CancellationException) {
+                // Closing the client cancels pending requests; the closed update owns cleanup.
+                failed = clientId != null && !closeRequested.get()
+            } catch (error: Exception) {
+                failed = true
+                mutableState.value = TdlibState(
+                    status = TdlibStatus.ERROR,
+                    message = "TDLib logout failed: ${error.userMessage()}",
+                )
+            }
+            if (failed) logoutInProgress.set(false)
+        }
+    }
+
     override fun close() {
         if (!closeRequested.compareAndSet(false, true)) return
+        syncJob?.cancel()
+        resetDownloadWorkers()
+        downloadQueue.close()
         val id = clientId
         if (id == null) {
             mutableState.value = TdlibState(status = TdlibStatus.CLOSED)
@@ -254,7 +854,6 @@ class AndroidTdlibController @Inject constructor(
             authorizationState = "authorizationStateClosing",
         )
         scope.launch {
-            pendingRequests.clear()
             try {
                 JsonClient.send(id, JSONObject().put("@type", "close").toString())
             } catch (error: Exception) {
@@ -265,7 +864,43 @@ class AndroidTdlibController @Inject constructor(
         }
     }
 
-    private class PendingRequest(val body: String) {
+    private fun Throwable.userMessage(): String = when (this) {
+        is TdlibRequestException -> tdMessage
+        else -> message ?: javaClass.simpleName
+    }
+
+    private data class DownloadRequest(val fileId: Int)
+    private data class HistoryPage(
+        val nextFromMessageId: Long,
+        val messageCount: Int,
+    )
+
+    private class PendingRequest(
+        val body: String,
+        val result: CompletableDeferred<JSONObject>,
+        val allowFloodWait: Boolean,
+    ) {
         val retryScheduled = AtomicBoolean(false)
+    }
+
+    private class TdlibRequestException(
+        val code: Int,
+        val tdMessage: String,
+    ) : Exception("$code: $tdMessage") {
+        fun requiresMembership(): Boolean {
+            if (code != 400 && code != 403) return false
+            return listOf(
+                "Can't access the chat",
+                "CHAT_PRIVATE",
+                "USER_NOT_PARTICIPANT",
+                "CHAT_NOT_INVITED",
+            ).any { tdMessage.contains(it) }
+        }
+    }
+
+    private companion object {
+        const val PAGE_SIZE = 50
+        const val PHOTO_FILTER = "searchMessagesFilterPhoto"
+        const val DOCUMENT_FILTER = "searchMessagesFilterDocument"
     }
 }

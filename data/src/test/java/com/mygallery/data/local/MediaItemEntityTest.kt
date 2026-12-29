@@ -17,11 +17,15 @@ class MediaItemEntityTest {
             width = 1080,
             height = 1920,
             localPath = "/data/user/0/com.mygallery/files/media/42.jpg",
-            remoteFileId = 7,
+            remoteFileId = "unique-7",
+            tdlibFileId = 7,
             mimeType = "image/jpeg",
             byteCount = 2_048,
             kind = MediaKind.PHOTO,
             downloadState = DownloadState.DOWNLOADED,
+            caption = "A caption",
+            albumId = 99,
+            editDate = 1_767_225_700_000,
         )
 
         val item = entity.toMediaItem()
@@ -34,10 +38,14 @@ class MediaItemEntityTest {
         assertEquals(entity.height, item.height)
         assertEquals(entity.localPath, item.localPath)
         assertEquals(entity.remoteFileId, item.remoteFileId)
+        assertEquals(entity.tdlibFileId, item.tdlibFileId)
         assertEquals(entity.mimeType, item.mimeType)
         assertEquals(entity.byteCount, item.byteCount)
         assertEquals(entity.kind, item.kind)
         assertEquals(entity.downloadState, item.downloadState)
+        assertEquals(entity.caption, item.caption)
+        assertEquals(entity.albumId, item.albumId)
+        assertEquals(entity.editDate, item.editDate)
     }
 
     @Test
@@ -50,7 +58,8 @@ class MediaItemEntityTest {
             width = 1080,
             height = 1080,
             localPath = null,
-            remoteFileId = 8,
+            remoteFileId = "unique-8",
+            tdlibFileId = 8,
             mimeType = "image/jpeg",
             byteCount = 1_024,
             kind = MediaKind.PHOTO,
@@ -61,6 +70,60 @@ class MediaItemEntityTest {
 
         assertNull(item.localPath)
         assertEquals(DownloadState.NOT_DOWNLOADED, item.downloadState)
+    }
+
+    @Test
+    fun `preserves a download only for the same remote file`() {
+        val previous = MediaItemEntity(
+            id = "-100123:42",
+            chatId = -100123,
+            messageId = 42,
+            takenAt = 1_767_225_600_000,
+            width = 1080,
+            height = 1920,
+            localPath = "/tmp/photo.jpg",
+            remoteFileId = "unique-7",
+            tdlibFileId = 7,
+            mimeType = "image/jpeg",
+            byteCount = 2_048,
+            kind = MediaKind.PHOTO,
+            downloadState = DownloadState.DOWNLOADED,
+        )
+        val edited = previous.copy(caption = "Edited", localPath = null, downloadState = DownloadState.NOT_DOWNLOADED)
+        assertEquals("/tmp/photo.jpg", edited.withPreservedDownload(previous).localPath)
+
+        val replacement = edited.copy(remoteFileId = "unique-8", tdlibFileId = 8)
+        assertNull(replacement.withPreservedDownload(previous).localPath)
+    }
+
+    @Test
+    fun `preserves a legacy download when v2 supplies a string unique id`() {
+        val legacy = MediaItemEntity(
+            id = "-100123:42",
+            chatId = -100123,
+            messageId = 42,
+            takenAt = 1_767_225_600_000,
+            width = 1080,
+            height = 1920,
+            localPath = "/tmp/legacy.jpg",
+            remoteFileId = "7",
+            tdlibFileId = 0,
+            mimeType = "image/jpeg",
+            byteCount = 2_048,
+            kind = MediaKind.PHOTO,
+            downloadState = DownloadState.DOWNLOADED,
+        )
+        val indexed = legacy.copy(
+            localPath = null,
+            remoteFileId = "unique-7",
+            tdlibFileId = 7,
+            downloadState = DownloadState.NOT_DOWNLOADED,
+        )
+
+        val preserved = indexed.withPreservedDownload(legacy)
+
+        assertEquals("/tmp/legacy.jpg", preserved.localPath)
+        assertEquals(DownloadState.DOWNLOADED, preserved.downloadState)
     }
 
     @Test

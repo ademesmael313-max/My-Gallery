@@ -13,6 +13,7 @@
     <string name="error_gallery_message">Something went wrong while reading the local index.</string>
     <string name="error_with_cached_message">Couldn’t refresh. Your saved photos are still available.</string>
     <string name="retry">Retry</string>
+    <string name="cancel">Cancel</string>
     <string name="offline_title">You’re offline</string>
     <string name="offline_message">Showing photos saved on this device.</string>
     <string name="detail_title">Photo</string>
@@ -22,6 +23,7 @@
     <string name="detail_error_title">Couldn’t open this photo</string>
     <string name="detail_error_message">Try again or return to the gallery.</string>
     <string name="detail_metadata">%1$d × %2$d  •  %3$s</string>
+    <string name="detail_album">Album %1$d</string>
     <string name="tdlib_title">Telegram connection</string>
     <string name="tdlib_error_title">Telegram needs attention</string>
     <string name="tdlib_error_message">TDLib could not be initialized.</string>
@@ -31,5 +33,29 @@
     <string name="tdlib_waiting_code">Enter the authentication code to continue.</string>
     <string name="tdlib_waiting_password">Enter your account password to continue.</string>
     <string name="tdlib_authenticating">Waiting for Telegram authorization…</string>
+    <string name="tdlib_logging_out">Signing out and clearing this device’s cached gallery…</string>
     <string name="tdlib_closed">The Telegram session is closed.</string>
+    <string name="login_title">Sign in to Telegram</string>
+    <string name="login_subtitle">Use your Telegram account to open your private channel gallery.</string>
+    <string name="login_phone_label">Phone number</string>
+    <string name="login_phone_hint">+1 555 123 4567</string>
+    <string name="login_continue">Send code</string>
+    <string name="login_code_message">Enter the authentication code sent to your phone.</string>
+    <string name="login_code_label">Authentication code</string>
+    <string name="login_verify">Verify code</string>
+    <string name="login_password_title">Two-step verification</string>
+    <string name="login_password_message">Enter your 2-step verification password to finish signing in.</string>
+    <string name="login_password_label">Password</string>
+    <string name="login_verify_password">Unlock account</string>
+    <string name="login_restart">Sign in again</string>
+    <string name="login_closed">The Telegram session is closed. Sign in again to continue.</string>
+    <string name="login_working">Contacting Telegram…</string>
+    <string name="logout">Log out</string>
+    <string name="logout_title">Log out and clear this device?</string>
+    <string name="logout_message">This signs out of Telegram and removes the cached gallery and sync progress from this device. Channel photos are not deleted.</string>
+    <string name="logout_confirm">Log out and clear</string>
+    <string name="sync_in_progress_title">Channel sync</string>
+    <string name="sync_in_progress_message">Indexing photos and image documents in the background.</string>
+    <string name="sync_error_title">Channel sync needs attention</string>
+    <string name="sync_error_message">Cached photos remain available. Retry to resume from the saved cursor.</string>
 </resources>

@@ -43,6 +43,7 @@ fun TdlibStatusBanner(
                 TdlibStatus.WAITING_FOR_PHONE_NUMBER -> R.string.tdlib_waiting_phone
                 TdlibStatus.WAITING_FOR_CODE -> R.string.tdlib_waiting_code
                 TdlibStatus.WAITING_FOR_PASSWORD -> R.string.tdlib_waiting_password
+                TdlibStatus.LOGGING_OUT -> R.string.tdlib_logging_out
                 TdlibStatus.CLOSING, TdlibStatus.CLOSED -> R.string.tdlib_closed
                 else -> R.string.tdlib_authenticating
             },

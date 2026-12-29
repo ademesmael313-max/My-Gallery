@@ -41,7 +41,7 @@ android {
         minSdk = 26
         targetSdk = 37
         versionCode = 1
-        versionName = "0.2.0-phase0"
+        versionName = "0.3.0-phase1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Values come only from the ignored root local.properties file.

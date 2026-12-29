@@ -9,7 +9,7 @@ import javax.inject.Singleton
 class TdlibConfig @Inject constructor() {
     val apiId: Int? = BuildConfig.TELEGRAM_API_ID.toIntOrNull()
     val apiHash: String = BuildConfig.TELEGRAM_API_HASH
-    // Read for the later invite/channel sync phase; never log or hard-code this value.
+    // Resolved only after authorization; never log or hard-code this value.
     val inviteLink: String = BuildConfig.TELEGRAM_INVITE_LINK
     val applicationVersion: String = BuildConfig.VERSION_NAME
 }

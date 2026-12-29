@@ -6,6 +6,9 @@ import kotlinx.serialization.Serializable
 data object GalleryRoute
 
 @Serializable
+data object LoginRoute
+
+@Serializable
 data class DetailRoute(
     val mediaId: String,
 )

@@ -23,13 +23,16 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -38,6 +41,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,8 +53,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
-import com.mygallery.feature.R
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.feature.R
+import com.mygallery.feature.ui.components.ChannelSyncBanner
 import com.mygallery.feature.ui.components.LoadingMessage
 import com.mygallery.feature.ui.components.MediaImage
 import com.mygallery.feature.ui.components.OfflineBanner
@@ -71,6 +77,7 @@ fun GalleryScreen(
     val hasPagingError = refreshState is LoadState.Error ||
         pagingItems.loadState.prepend is LoadState.Error ||
         pagingItems.loadState.append is LoadState.Error
+    val showLogoutConfirmation = rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -88,6 +95,14 @@ fun GalleryScreen(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
+                actions = {
+                    IconButton(onClick = { showLogoutConfirmation.value = true }) {
+                        Icon(
+                            imageVector = Icons.Default.Logout,
+                            contentDescription = stringResource(R.string.logout),
+                        )
+                    }
+                },
             )
         },
     ) { innerPadding ->
@@ -103,6 +118,10 @@ fun GalleryScreen(
                 )
             }
             TdlibStatusBanner(state = uiState.tdlib)
+            ChannelSyncBanner(
+                state = uiState.sync,
+                onRetry = { viewModel.syncChannel() },
+            )
 
             Box(
                 modifier = Modifier
@@ -110,45 +129,68 @@ fun GalleryScreen(
                     .weight(1f),
             ) {
                 when {
-                refreshState is LoadState.Loading && !hasItems -> {
-                    LoadingMessage(stringResource(R.string.loading_gallery))
-                }
-                refreshState is LoadState.Error && !hasItems -> {
-                    StateMessage(
-                        icon = Icons.Default.Refresh,
-                        title = stringResource(R.string.error_gallery_title),
-                        message = stringResource(R.string.error_gallery_message),
-                        actionLabel = stringResource(R.string.retry),
-                        onAction = { pagingItems.retry() },
-                    )
-                }
-                !hasItems -> {
-                    StateMessage(
-                        icon = if (uiState.isOnline) Icons.Default.Photo else Icons.Default.WifiOff,
-                        title = stringResource(
-                            if (uiState.isOnline) R.string.empty_gallery_title
-                            else R.string.empty_offline_title,
-                        ),
-                        message = stringResource(
-                            if (uiState.isOnline) R.string.empty_gallery_message
-                            else R.string.empty_offline_message,
-                        ),
-                    )
-                }
-                else -> {
-                    if (hasPagingError) {
-                        RefreshErrorBanner(onRetry = { pagingItems.retry() })
+                    refreshState is LoadState.Loading && !hasItems -> {
+                        LoadingMessage(stringResource(R.string.loading_gallery))
                     }
-                    GalleryGrid(
-                        pagingItems = pagingItems,
-                        sharedTransitionScope = sharedTransitionScope,
-                        animatedVisibilityScope = animatedVisibilityScope,
-                        onOpenMedia = onOpenMedia,
-                    )
-                }
+                    refreshState is LoadState.Error && !hasItems -> {
+                        StateMessage(
+                            icon = Icons.Default.Refresh,
+                            title = stringResource(R.string.error_gallery_title),
+                            message = stringResource(R.string.error_gallery_message),
+                            actionLabel = stringResource(R.string.retry),
+                            onAction = { pagingItems.retry() },
+                        )
+                    }
+                    !hasItems -> {
+                        StateMessage(
+                            icon = if (uiState.isOnline) Icons.Default.Photo else Icons.Default.WifiOff,
+                            title = stringResource(
+                                if (uiState.isOnline) R.string.empty_gallery_title
+                                else R.string.empty_offline_title,
+                            ),
+                            message = stringResource(
+                                if (uiState.isOnline) R.string.empty_gallery_message
+                                else R.string.empty_offline_message,
+                            ),
+                        )
+                    }
+                    else -> {
+                        if (hasPagingError) {
+                            RefreshErrorBanner(onRetry = { pagingItems.retry() })
+                        }
+                        GalleryGrid(
+                            pagingItems = pagingItems,
+                            sharedTransitionScope = sharedTransitionScope,
+                            animatedVisibilityScope = animatedVisibilityScope,
+                            onOpenMedia = onOpenMedia,
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (showLogoutConfirmation.value) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirmation.value = false },
+            title = { Text(stringResource(R.string.logout_title)) },
+            text = { Text(stringResource(R.string.logout_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.logout()
+                        showLogoutConfirmation.value = false
+                    },
+                ) {
+                    Text(stringResource(R.string.logout_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutConfirmation.value = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 }
 

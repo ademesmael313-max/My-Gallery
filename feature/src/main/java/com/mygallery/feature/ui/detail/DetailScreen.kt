@@ -159,6 +159,19 @@ private fun DetailContent(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (item.caption.isNotBlank()) {
+            Text(
+                text = item.caption,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+        }
+        if (item.albumId != 0L) {
+            Text(
+                text = stringResource(R.string.detail_album, item.albumId),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
