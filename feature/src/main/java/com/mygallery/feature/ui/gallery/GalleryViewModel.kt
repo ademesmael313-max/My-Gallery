@@ -8,6 +8,7 @@ import com.mygallery.core.network.NetworkMonitor
 import com.mygallery.core.tdlib.ChannelSyncState
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.TdlibState
+import com.mygallery.core.tdlib.VisibleMediaDownload
 import com.mygallery.data.repository.GalleryRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.Flow
@@ -32,6 +33,12 @@ class GalleryViewModel @Inject constructor(
     val mediaItems: Flow<PagingData<MediaItem>> =
         repository.observeMediaItems().cachedIn(viewModelScope)
 
+    val timelineMetadata = repository.observeTimelineMetadata().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList(),
+    )
+
     val uiState = combine(
         networkMonitor.isOnline,
         tdlibController.state,
@@ -45,6 +52,20 @@ class GalleryViewModel @Inject constructor(
     )
 
     fun syncChannel() = tdlibController.syncChannel()
+
+    fun setVisibleItems(items: List<MediaItem>) {
+        tdlibController.setVisibleItems(
+            items.distinctBy { it.id }.map { item ->
+                VisibleMediaDownload(
+                    mediaId = item.id,
+                    fullFileId = item.tdlibFileId,
+                    thumbnailFileId = item.thumbnailFileId,
+                    fullPath = item.localPath,
+                    thumbnailPath = item.thumbnailPath,
+                )
+            },
+        )
+    }
 
     fun logout() = tdlibController.logout()
 }

@@ -5,23 +5,12 @@ package com.mygallery.feature.ui.gallery
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.rememberSharedContentState
-import androidx.compose.animation.sharedElement
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Photo
@@ -45,19 +34,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.LoadState
-import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
-import com.mygallery.core.domain.MediaItem
 import com.mygallery.feature.R
 import com.mygallery.feature.ui.components.ChannelSyncBanner
 import com.mygallery.feature.ui.components.LoadingMessage
-import com.mygallery.feature.ui.components.MediaImage
 import com.mygallery.feature.ui.components.OfflineBanner
 import com.mygallery.feature.ui.components.StateMessage
 import com.mygallery.feature.ui.components.TdlibStatusBanner
@@ -72,8 +57,9 @@ fun GalleryScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val pagingItems = viewModel.mediaItems.collectAsLazyPagingItems()
+    val timelineMetadata by viewModel.timelineMetadata.collectAsStateWithLifecycle()
     val refreshState = pagingItems.loadState.refresh
-    val hasItems = pagingItems.itemCount > 0
+    val hasItems = pagingItems.itemCount > 0 || timelineMetadata.isNotEmpty()
     val hasPagingError = refreshState is LoadState.Error ||
         pagingItems.loadState.prepend is LoadState.Error ||
         pagingItems.loadState.append is LoadState.Error
@@ -158,11 +144,13 @@ fun GalleryScreen(
                         if (hasPagingError) {
                             RefreshErrorBanner(onRetry = { pagingItems.retry() })
                         }
-                        GalleryGrid(
+                        TimelineGrid(
                             pagingItems = pagingItems,
                             sharedTransitionScope = sharedTransitionScope,
                             animatedVisibilityScope = animatedVisibilityScope,
                             onOpenMedia = onOpenMedia,
+                            onVisibleItemsChanged = viewModel::setVisibleItems,
+                            metadata = timelineMetadata,
                         )
                     }
                 }
@@ -192,79 +180,6 @@ fun GalleryScreen(
             },
         )
     }
-}
-
-@Composable
-private fun GalleryGrid(
-    pagingItems: LazyPagingItems<MediaItem>,
-    sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
-    onOpenMedia: (String) -> Unit,
-) {
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 160.dp),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(
-            count = pagingItems.itemCount,
-            key = { index -> pagingItems.peek(index)?.id ?: "loading-$index" },
-        ) { index ->
-            val item = pagingItems[index]
-            if (item != null) {
-                MediaGridItem(
-                    item = item,
-                    sharedTransitionScope = sharedTransitionScope,
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    onOpenMedia = onOpenMedia,
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .padding(4.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Photo,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MediaGridItem(
-    item: MediaItem,
-    sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
-    onOpenMedia: (String) -> Unit,
-) {
-    val sharedModifier = with(sharedTransitionScope) {
-        Modifier.sharedElement(
-            rememberSharedContentState(key = "media-${item.id}"),
-            animatedVisibilityScope,
-        )
-    }
-
-    MediaImage(
-        item = item,
-        modifier = sharedModifier
-            .fillMaxWidth()
-            .aspectRatio(1f)
-            .padding(4.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable { onOpenMedia(item.id) },
-        contentDescription = stringResource(R.string.photo_thumbnail),
-    )
 }
 
 @Composable

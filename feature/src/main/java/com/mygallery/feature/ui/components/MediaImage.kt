@@ -1,5 +1,10 @@
 package com.mygallery.feature.ui.components
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.util.Base64
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -32,14 +38,28 @@ fun MediaImage(
     contentScale: ContentScale = ContentScale.Crop,
     contentDescription: String? = null,
 ) {
-    var failed by remember(item.localPath) { mutableStateOf(false) }
-    val path = item.localPath
+    val fullPath = item.localPath
+    val thumbnailPath = item.thumbnailPath ?: fullPath
+    var thumbnailFailed by remember(thumbnailPath) { mutableStateOf(false) }
+    var fullFailed by remember(fullPath) { mutableStateOf(false) }
+    val miniature = remember(item.minithumbnail) { decodeMinithumbnail(item.minithumbnail) }
 
     Box(
         modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        if (path == null || failed) {
+        // The lowest layer is always present when Telegram supplied minithumbnail bytes.
+        // It remains visible while either network file is decoding or downloading.
+        if (miniature != null) {
+            Image(
+                bitmap = miniature.asImageBitmap(),
+                contentDescription = null,
+                contentScale = contentScale,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (miniature == null) {
             Icon(
                 imageVector = if (item.kind == MediaKind.VIDEO) {
                     Icons.Default.PlayArrow
@@ -50,18 +70,31 @@ fun MediaImage(
                 modifier = Modifier.size(40.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        } else {
+        }
+
+        if (thumbnailPath != null && thumbnailPath != fullPath && !thumbnailFailed) {
             AsyncImage(
-                model = File(path),
-                contentDescription = contentDescription,
+                model = File(thumbnailPath),
+                contentDescription = if (fullPath == null) contentDescription else null,
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
-                onError = { failed = true },
-                onSuccess = { failed = false },
+                onError = { thumbnailFailed = true },
+                onSuccess = { thumbnailFailed = false },
             )
         }
 
-        if (item.kind == MediaKind.VIDEO && path != null && !failed) {
+        if (fullPath != null && !fullFailed) {
+            AsyncImage(
+                model = File(fullPath),
+                contentDescription = contentDescription,
+                contentScale = contentScale,
+                modifier = Modifier.fillMaxSize(),
+                onError = { fullFailed = true },
+                onSuccess = { fullFailed = false },
+            )
+        }
+
+        if (item.kind == MediaKind.VIDEO && (fullPath != null || thumbnailPath != null)) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -77,4 +110,56 @@ fun MediaImage(
             }
         }
     }
+}
+
+private fun decodeMinithumbnail(value: String): Bitmap? {
+    if (value.isBlank()) return null
+    return try {
+        val bytes = Base64.decode(value, Base64.DEFAULT)
+        val options = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.let(::blurBitmap)
+    } catch (error: IllegalArgumentException) {
+        null
+    }
+}
+
+/** A tiny 3×3 box blur, cheap enough for the <=40px TDLib miniatures. */
+private fun blurBitmap(source: Bitmap): Bitmap {
+    val width = source.width
+    val height = source.height
+    if (width == 0 || height == 0) return source
+    val input = IntArray(width * height)
+    source.getPixels(input, 0, width, 0, 0, width, height)
+    val output = IntArray(input.size)
+    for (y in 0 until height) {
+        for (x in 0 until width) {
+            var alpha = 0
+            var red = 0
+            var green = 0
+            var blue = 0
+            var samples = 0
+            for (dy in -1..1) {
+                val sampleY = (y + dy).coerceIn(0, height - 1)
+                for (dx in -1..1) {
+                    val sampleX = (x + dx).coerceIn(0, width - 1)
+                    val pixel = input[sampleY * width + sampleX]
+                    alpha += Color.alpha(pixel)
+                    red += Color.red(pixel)
+                    green += Color.green(pixel)
+                    blue += Color.blue(pixel)
+                    samples++
+                }
+            }
+            output[y * width + x] = ((alpha / samples) shl 24) or
+                ((red / samples) shl 16) or
+                ((green / samples) shl 8) or
+                (blue / samples)
+        }
+    }
+    val blurred = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    blurred.setPixels(output, 0, width, 0, 0, width, height)
+    source.recycle()
+    return blurred
 }

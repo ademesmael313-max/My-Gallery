@@ -23,6 +23,15 @@ data class TdlibState(
     val message: String? = null,
 )
 
+/** The two independently downloadable sources needed by one visible grid tile. */
+data class VisibleMediaDownload(
+    val mediaId: String,
+    val fullFileId: Int = 0,
+    val thumbnailFileId: Int = 0,
+    val fullPath: String? = null,
+    val thumbnailPath: String? = null,
+)
+
 enum class ChannelSyncStatus {
     IDLE,
     RESOLVING_CHANNEL,
@@ -55,6 +64,14 @@ interface TdlibController {
 
     /** Starts or resumes channel synchronization in the application background scope. */
     fun syncChannel()
+
+    /**
+     * Sets the visible grid window. Off-window downloads are cancelled and stale queued work
+     * is skipped. Repeated calls with the same window are idempotent.
+     */
+    fun setVisibleItems(items: List<VisibleMediaDownload>) {
+        // Optional for lightweight test doubles; AndroidTdlibController implements the policy.
+    }
 
     /** Logs out of TDLib and clears the local gallery and synchronization cache. */
     fun logout()
