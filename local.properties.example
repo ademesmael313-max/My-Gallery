@@ -1,0 +1,5 @@
+# Copy to local.properties and fill in values from https://my.telegram.org.
+# Never commit local.properties. These values are consumed only in the next phase.
+telegram.api_id=
+telegram.api_hash=
+telegram.invite_link=
