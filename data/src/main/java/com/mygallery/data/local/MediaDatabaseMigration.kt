@@ -215,3 +215,26 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
         )
     }
 }
+
+/** Adds durable send-attempt identity and conservative post-restart reconciliation state. */
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL(
+            "ALTER TABLE `backup_items` ADD COLUMN `idempotency_token` TEXT NOT NULL DEFAULT ''",
+        )
+        database.execSQL(
+            "ALTER TABLE `backup_items` ADD COLUMN `send_attempted` INTEGER NOT NULL DEFAULT 0",
+        )
+        // A v4 row can have lost its message ID in the old crash window, including after the
+        // old retry action reset a row to PENDING. Conservatively reconcile every old nonterminal
+        // row; only verified/duplicate terminal rows are known not to need a new send.
+        database.execSQL(
+            "UPDATE `backup_items` SET `send_attempted` = 1 " +
+                "WHERE `state` NOT IN ('VERIFIED', 'DUPLICATE') OR `remote_message_id` != 0",
+        )
+        database.execSQL(
+            "CREATE INDEX `index_backup_items_idempotency_token` " +
+                "ON `backup_items` (`idempotency_token`)",
+        )
+    }
+}

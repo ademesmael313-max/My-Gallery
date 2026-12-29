@@ -6,6 +6,10 @@ import kotlinx.coroutines.flow.StateFlow
 enum class BackupState {
     PENDING,
     UPLOADING,
+    /** A known retry is safe because no send attempt was started. */
+    RETRY,
+    /** An attempt may have reached TDLib; only reconcile it, never blindly send again. */
+    RECONCILE,
     VERIFIED,
     FAILED,
     DUPLICATE,
@@ -19,6 +23,7 @@ data class BackupSource(
 data class BackupSettings(
     val wifiOnly: Boolean = true,
     val chargingOnly: Boolean = false,
+    val paused: Boolean = false,
 )
 
 data class BackupItem(
@@ -37,6 +42,7 @@ data class BackupItem(
     val updatedAt: Long,
     val verifiedAt: Long,
     val sourceDeletedAt: Long,
+    val idempotencyToken: String = "",
 )
 
 /** App-module backup implementation. Feature code only sees device-source strings and state. */
@@ -46,6 +52,10 @@ interface BackupController {
 
     suspend fun enqueue(sources: List<BackupSource>)
     suspend fun retry(backupId: String)
+    /** Explicit user override after confirming that no matching channel post is visible. */
+    suspend fun sendAgain(backupId: String)
     suspend fun freeUpSpace(backupId: String)
+    suspend fun pause()
+    suspend fun resume()
     fun updateSettings(settings: BackupSettings)
 }

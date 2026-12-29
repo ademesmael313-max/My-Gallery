@@ -6,7 +6,7 @@ import androidx.room.TypeConverters
 
 @Database(
     entities = [MediaItemEntity::class, ChannelSyncStateEntity::class, BackupItemEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 @TypeConverters(MediaTypeConverters::class)

@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
@@ -207,6 +208,27 @@ private fun BackupSection(
         if (state.busy) CircularProgressIndicator(modifier = Modifier.padding(start = 12.dp).size(24.dp))
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            if (state.backupSettings.paused) "Backup queue paused" else "Backup queue active",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(
+            onClick = {
+                if (state.backupSettings.paused) viewModel.resumeBackup() else viewModel.pauseBackup()
+            },
+            enabled = !state.busy,
+        ) {
+            Text(if (state.backupSettings.paused) "Resume" else "Pause")
+        }
+    }
+    if (state.backupSettings.paused) {
+        Text(
+            "Pause is saved on this device. Resume reconciles interrupted uploads before sending again.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
         Switch(
             checked = state.backupSettings.wifiOnly,
             onCheckedChange = { viewModel.updateBackupSettings(state.backupSettings.copy(wifiOnly = it)) },
@@ -229,11 +251,14 @@ private fun BackupSection(
 
 @Composable
 private fun BackupRow(backup: BackupItem, viewModel: LibraryViewModel) {
+    var confirmSendAgain by remember { mutableStateOf(false) }
     Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Column(Modifier.padding(12.dp)) {
             Text(backup.fileName, style = MaterialTheme.typography.titleSmall, maxLines = 1)
             Text("${backup.state}  •  ${backup.progress}%", style = MaterialTheme.typography.bodySmall)
-            if (backup.state == BackupState.UPLOADING || backup.state == BackupState.PENDING) {
+            if (backup.state == BackupState.UPLOADING || backup.state == BackupState.PENDING ||
+                backup.state == BackupState.RETRY || backup.state == BackupState.RECONCILE
+            ) {
                 LinearProgressIndicator(
                     progress = { backup.progress.coerceIn(0, 100) / 100f },
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -243,8 +268,15 @@ private fun BackupRow(backup: BackupItem, viewModel: LibraryViewModel) {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             Row {
-                if (backup.state == BackupState.FAILED || backup.state == BackupState.DUPLICATE) {
-                    TextButton(onClick = { viewModel.retryBackup(backup.id) }) { Text("Retry") }
+                if (backup.state == BackupState.FAILED || backup.state == BackupState.DUPLICATE ||
+                    backup.state == BackupState.RETRY || backup.state == BackupState.RECONCILE
+                ) {
+                    TextButton(onClick = { viewModel.retryBackup(backup.id) }) {
+                        Text(if (backup.state == BackupState.RECONCILE) "Check again" else "Retry")
+                    }
+                }
+                if (backup.state == BackupState.RECONCILE) {
+                    TextButton(onClick = { confirmSendAgain = true }) { Text("Send again") }
                 }
                 if (backup.state == BackupState.VERIFIED && backup.sourceDeletedAt == 0L) {
                     TextButton(onClick = { viewModel.freeUpSpace(backup.id) }) { Text("Free up space") }
@@ -252,6 +284,29 @@ private fun BackupRow(backup: BackupItem, viewModel: LibraryViewModel) {
                 if (backup.sourceDeletedAt > 0L) Text("Original removed after verification", style = MaterialTheme.typography.bodySmall)
             }
         }
+    }
+    if (confirmSendAgain) {
+        AlertDialog(
+            onDismissRequest = { confirmSendAgain = false },
+            title = { Text("Send another copy?") },
+            text = {
+                Text(
+                    "The earlier upload could not be confirmed. Continue only if you have checked " +
+                        "the channel and no matching post is visible. Automatic retries never use this override.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmSendAgain = false
+                        viewModel.sendAgainBackup(backup.id)
+                    },
+                ) { Text("Send again") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmSendAgain = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

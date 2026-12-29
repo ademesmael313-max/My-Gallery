@@ -239,6 +239,14 @@ class LibraryViewModel @Inject constructor(
 
     fun updateBackupSettings(settings: BackupSettings) = backupController.updateSettings(settings)
 
+    fun pauseBackup() = runAction {
+        backupController.pause()
+    }
+
+    fun resumeBackup() = runAction {
+        backupController.resume()
+    }
+
     fun setVisibleItems(items: List<MediaItem>) {
         tdlibController.setVisibleItems(
             items.filter { !it.isPlaceholder && (mutableState.value.unlocked || !it.isLocked) }
@@ -256,6 +264,10 @@ class LibraryViewModel @Inject constructor(
 
     fun retryBackup(id: String) = runAction {
         backupController.retry(id)
+    }
+
+    fun sendAgainBackup(id: String) = runAction {
+        backupController.sendAgain(id)
     }
 
     fun freeUpSpace(id: String) = runAction {

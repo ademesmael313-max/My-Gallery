@@ -5,6 +5,7 @@ import androidx.room.Room
 import com.mygallery.data.local.MIGRATION_1_2
 import com.mygallery.data.local.MIGRATION_2_3
 import com.mygallery.data.local.MIGRATION_3_4
+import com.mygallery.data.local.MIGRATION_4_5
 import com.mygallery.data.local.MediaDao
 import com.mygallery.data.local.MediaDatabase
 import dagger.Module
@@ -21,7 +22,7 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): MediaDatabase =
         Room.databaseBuilder(context, MediaDatabase::class.java, "gallery.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .build()
 
     @Provides

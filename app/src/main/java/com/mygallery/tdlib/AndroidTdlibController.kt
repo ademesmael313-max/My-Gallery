@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.os.Build
 import com.mygallery.backup.Phase5WorkScheduler
+import com.mygallery.core.backup.backupIdempotencyTokenFromCaption
 import com.mygallery.core.domain.DownloadState
 import com.mygallery.core.tdlib.ChannelSyncState
 import com.mygallery.core.tdlib.ChannelSyncStatus
@@ -15,6 +16,7 @@ import com.mygallery.core.tdlib.TdlibStatus
 import com.mygallery.core.tdlib.VisibleMediaDownload
 import com.mygallery.core.tdlib.UploadedDocument
 import com.mygallery.core.tdlib.fullDownloadPriority
+import com.mygallery.core.tdlib.isPersistentTdlibMessageId
 import com.mygallery.core.tdlib.offscreenFileIds
 import com.mygallery.core.tdlib.thumbnailDownloadPriority
 import com.mygallery.core.tdlib.visibleFileIds as visibleDownloadFileIds
@@ -445,6 +447,8 @@ class AndroidTdlibController @Inject constructor(
         mimeType: String,
         onProgress: suspend (Int) -> Unit,
         onMessageSent: suspend (Long) -> Unit,
+        caption: String,
+        onSendStarted: suspend () -> Unit,
     ): UploadedDocument {
         val source = File(path)
         if (!source.isFile || source.length() <= 0L) {
@@ -478,9 +482,12 @@ class AndroidTdlibController @Inject constructor(
                 "caption",
                 JSONObject()
                     .put("@type", "formattedText")
-                    .put("text", fileName.ifBlank { source.name })
+                    .put("text", caption.ifBlank { fileName.ifBlank { source.name } })
                     .put("entities", org.json.JSONArray()),
             )
+        // Persist the attempt immediately before the native send. A crash after this callback is
+        // recoverable through the caption marker and TDLib's local outgoing-message database.
+        onSendStarted()
         val response = request(
             id,
             JSONObject()
@@ -491,11 +498,180 @@ class AndroidTdlibController @Inject constructor(
                 .put("options", JSONObject.NULL)
                 .put("reply_markup", JSONObject.NULL)
                 .put("input_message_content", content),
+            // Never automatically repeat a send after an ambiguous flood/network response.
+            allowFloodWait = false,
         )
         val messageId = response.optLong("id", 0L)
         if (messageId == 0L) throw IllegalStateException("TDLib did not return an uploaded message ID.")
         onMessageSent(messageId)
-        return awaitVerifiedDocument(id, chatId, messageId, source.length(), mimeType, onProgress)
+        return awaitVerifiedDocument(
+            id, chatId, messageId, source.length(), mimeType, onProgress, onMessageSent,
+        )
+    }
+
+    override suspend fun findUploadedDocument(
+        idempotencyToken: String,
+        expectedSize: Long,
+        onProgress: suspend (Int) -> Unit,
+        onMessageSent: suspend (Long) -> Unit,
+    ): UploadedDocument? {
+        require(idempotencyToken.isNotBlank()) { "A backup idempotency token is required." }
+        val id = requireClient()
+        val chatId = channelId
+            ?: throw IllegalStateException("Resolve the channel before recovering a document.")
+
+        // TDLib's message database restores interrupted sends. only_local also sees an outgoing
+        // temporary message before it becomes searchable on the server.
+        val localResponse = request(
+            id,
+            JSONObject()
+                .put("@type", "getChatHistory")
+                .put("chat_id", chatId)
+                .put("from_message_id", 0L)
+                .put("offset", 0)
+                .put("limit", 100)
+                .put("only_local", true),
+        )
+        val localCandidates = backupCandidates(
+            localResponse.optJSONArray("messages")?.messages().orEmpty(),
+            chatId,
+            idempotencyToken,
+        )
+        val localCandidate = selectBackupCandidate(localCandidates)
+        if (localCandidate != null && !isFailedBackupMessage(localCandidate)) {
+            return recoverBackupDocument(
+                id, chatId, localCandidate, expectedSize, onProgress, onMessageSent,
+            )
+        }
+
+        val searchResponse = request(
+            id,
+            JSONObject()
+                .put("@type", "searchChatMessages")
+                .put("chat_id", chatId)
+                .put("topic_id", JSONObject.NULL)
+                .put("query", idempotencyToken)
+                .put("sender_id", JSONObject.NULL)
+                .put("from_message_id", 0L)
+                .put("offset", 0)
+                .put("limit", 100)
+                .put("filter", JSONObject.NULL),
+        )
+        val found = searchResponse.optJSONArray("messages")?.messages().orEmpty()
+        if (found.size >= 100) {
+            // Failing closed is intentional: a truncated search must never authorize a new send.
+            throw IllegalStateException("Too many possible backup matches; reconciliation is required.")
+        }
+        var remoteCandidates = backupCandidates(found, chatId, idempotencyToken)
+        if (remoteCandidates.isEmpty()) {
+            // This method explicitly searches document file names and captions. It is global, so
+            // retain the same chat and exact-marker filters as the chat-scoped search above.
+            val outgoingResponse = request(
+                id,
+                JSONObject()
+                    .put("@type", "searchOutgoingDocumentMessages")
+                    .put("query", idempotencyToken)
+                    .put("limit", 100),
+            )
+            val outgoing = outgoingResponse.optJSONArray("messages")?.messages().orEmpty()
+            if (outgoing.size >= 100) {
+                throw IllegalStateException("Too many possible backup matches; reconciliation is required.")
+            }
+            remoteCandidates = backupCandidates(outgoing, chatId, idempotencyToken)
+        }
+        val remoteCandidate = selectBackupCandidate(remoteCandidates)
+        val candidate = when {
+            remoteCandidate != null && !isFailedBackupMessage(remoteCandidate) -> remoteCandidate
+            localCandidate != null -> localCandidate
+            else -> remoteCandidate
+        }
+        if (candidate != null) {
+            return recoverBackupDocument(
+                id, chatId, candidate, expectedSize, onProgress, onMessageSent,
+            )
+        }
+        return null
+    }
+
+    private fun backupCandidates(
+        messages: List<JSONObject>,
+        chatId: Long,
+        idempotencyToken: String,
+    ): List<JSONObject> = messages.filter { message ->
+        if (message.optLong("chat_id", 0L) != chatId) return@filter false
+        val content = message.optJSONObject("content") ?: return@filter false
+        if (content.optString("@type", "") != "messageDocument") return@filter false
+        val caption = content.optJSONObject("caption")?.optString("text", "").orEmpty()
+        backupIdempotencyTokenFromCaption(caption) == idempotencyToken
+    }
+
+    private fun selectBackupCandidate(candidates: List<JSONObject>): JSONObject? {
+        val usable = candidates.filterNot(::isFailedBackupMessage)
+        if (usable.size > 1) {
+            throw IllegalStateException("Multiple documents match the backup marker; reconciliation is required.")
+        }
+        return usable.firstOrNull() ?: candidates.firstOrNull()
+    }
+
+    private fun isFailedBackupMessage(message: JSONObject): Boolean =
+        message.optJSONObject("sending_state")?.optString("@type", "") ==
+            "messageSendingStateFailed"
+
+    private suspend fun recoverBackupDocument(
+        id: Int,
+        chatId: Long,
+        candidate: JSONObject,
+        expectedSize: Long,
+        onProgress: suspend (Int) -> Unit,
+        onMessageSent: suspend (Long) -> Unit,
+    ): UploadedDocument {
+        val messageId = candidate.optLong("id", 0L)
+        if (messageId == 0L) throw IllegalStateException("TDLib returned a message without an ID.")
+        if (isFailedBackupMessage(candidate)) {
+            val state = candidate.optJSONObject("sending_state")
+            if (state?.optBoolean("can_retry", false) != true) {
+                throw IllegalStateException("TDLib cannot retry the interrupted document automatically.")
+            }
+            if (state.optBoolean("need_another_sender", false) ||
+                state.optBoolean("need_another_reply_quote", false) ||
+                state.optBoolean("need_drop_reply", false) ||
+                state.optLong("required_paid_message_star_count", 0L) != 0L ||
+                state.optDouble("retry_after", 0.0) > 0.0
+            ) {
+                throw IllegalStateException("TDLib requires new send options before retrying this document.")
+            }
+            val failure = state.optJSONObject("error")?.optString("message", "").orEmpty().uppercase()
+            if (listOf("NETWORK", "TIMEOUT", "CONNECTION", "UNAVAILABLE", "FLOOD_WAIT").any {
+                    failure.contains(it)
+                }
+            ) {
+                throw IllegalStateException("The interrupted send has an ambiguous network result; reconcile manually.")
+            }
+            // resendMessages replaces the failed temporary message; it does not create a second
+            // posted copy. Do not automatically repeat this request after an ambiguous response.
+            val response = request(
+                id,
+                JSONObject()
+                    .put("@type", "resendMessages")
+                    .put("chat_id", chatId)
+                    .put("message_ids", org.json.JSONArray(listOf(messageId)))
+                    .put("quote", JSONObject.NULL)
+                    .put("paid_message_star_count", 0L),
+                allowFloodWait = false,
+            )
+            val resent = response.optJSONArray("messages")?.messages()?.firstOrNull()
+                ?: throw IllegalStateException("TDLib did not return the resent document.")
+            val resentId = resent.optLong("id", 0L)
+            if (resentId == 0L) throw IllegalStateException("TDLib returned an invalid resent message ID.")
+            if (resentId != 0L) onMessageSent(resentId)
+            return awaitVerifiedDocument(
+                id, chatId, resentId, expectedSize, "", onProgress, onMessageSent,
+            )
+        }
+        if (messageId != 0L) onMessageSent(messageId)
+        return awaitVerifiedDocument(
+            id, chatId, messageId, expectedSize, "", onProgress, onMessageSent,
+        )
     }
 
     override suspend fun verifyDocument(messageId: Long, expectedSize: Long): UploadedDocument {
@@ -512,17 +688,40 @@ class AndroidTdlibController @Inject constructor(
         expectedSize: Long,
         mimeType: String,
         onProgress: suspend (Int) -> Unit,
+        onMessageResolved: suspend (Long) -> Unit = {},
     ): UploadedDocument {
         require(expectedSize > 0L) { "A positive source size is required for verification." }
-        val deadline = System.currentTimeMillis() + 120_000L
+        var resolvedMessageId = messageId
+        var notifiedMessageId = if (isPersistentTdlibMessageId(messageId)) messageId else 0L
+        val deadline = System.currentTimeMillis() + 300_000L
         while (System.currentTimeMillis() < deadline) {
-            val message = request(
-                id,
-                JSONObject()
-                    .put("@type", "getMessage")
-                    .put("chat_id", chatId)
-                    .put("message_id", messageId),
-            )
+            val message = try {
+                request(
+                    id,
+                    JSONObject()
+                        .put("@type", "getMessage")
+                        .put("chat_id", chatId)
+                        .put("message_id", resolvedMessageId),
+                )
+            } catch (error: TdlibRequestException) {
+                // A temporary outgoing ID can be unresolved until TDLib assigns the server ID.
+                if (!isPersistentTdlibMessageId(resolvedMessageId) && error.code == 404) {
+                    delay(1_000L)
+                    continue
+                }
+                throw error
+            }
+            val actualMessageId = message.optLong("id", resolvedMessageId)
+            val actualIsPersistent = isPersistentTdlibMessageId(actualMessageId)
+            if (actualMessageId != 0L &&
+                (actualIsPersistent || !isPersistentTdlibMessageId(resolvedMessageId))
+            ) {
+                resolvedMessageId = actualMessageId
+            }
+            if (actualIsPersistent && notifiedMessageId != actualMessageId) {
+                onMessageResolved(actualMessageId)
+                notifiedMessageId = actualMessageId
+            }
             val sendingState = message.optJSONObject("sending_state")?.optString("@type", "")
             if (sendingState == "messageSendingStateFailed") {
                 throw IllegalStateException("TDLib could not send the document.")
@@ -543,12 +742,12 @@ class AndroidTdlibController @Inject constructor(
             val sizeMatches = (uploadedSize > 0L || fileSize > 0L) &&
                 (uploadedSize <= 0L || uploadedSize == expectedSize) &&
                 (fileSize <= 0L || fileSize == expectedSize)
-            if (remoteComplete && remoteId.isNotEmpty() && sizeMatches) {
+            if (remoteComplete && remoteId.isNotEmpty() && sizeMatches && actualIsPersistent) {
                 return UploadedDocument(
-                    messageId = messageId,
+                    messageId = actualMessageId,
                     fileId = file?.optInt("id", 0) ?: 0,
                     remoteFileId = remoteId,
-                    byteCount = if (fileSize > 0L) fileSize else expectedSize,
+                    byteCount = if (fileSize > 0L) fileSize else uploadedSize,
                 )
             }
             delay(1_000L)
