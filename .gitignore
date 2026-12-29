@@ -6,6 +6,7 @@ build/
 **/build/
 .cxx/
 .externalNativeBuild/
+.tdlib-build/
 captures/
 .DS_Store
 
@@ -13,14 +14,17 @@ captures/
 local.properties
 app/local.properties
 
-# Generated TDLib Java/JNI outputs (reproduce them with docs/TDLIB.md)
+# Generated TDLib native outputs and optional standard-Java generated sources.
+# JsonClient.java is the checked-in official JSONJava binding, not a generated TdApi.
 app/src/main/jniLibs/
-app/src/main/java/org/drinkless/
-tdlib/
+app/src/main/java/org/drinkless/tdlib/TdApi.java
+app/src/main/java/org/drinkless/tdlib/Client.java
+/tdlib/
 
 # Build artifacts
 *.apk
 *.aab
 *.apks
+*.so
 
 # Room schemas are source-controlled intentionally
