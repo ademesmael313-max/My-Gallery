@@ -13,6 +13,7 @@ import com.mygallery.core.domain.DateRange
 import com.mygallery.core.domain.DownloadState
 import com.mygallery.core.domain.GalleryAlbum
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.Person
 import com.mygallery.core.domain.PhotoEdit
 import com.mygallery.core.domain.RecentSearch
 import com.mygallery.core.domain.SearchFilter
@@ -24,10 +25,12 @@ import com.mygallery.core.domain.isTrashRecoveryAvailable
 import com.mygallery.core.domain.monthDateRange
 import com.mygallery.core.domain.monthlyMemoryItems
 import com.mygallery.core.domain.onThisDayItems
+import com.mygallery.core.domain.parsePeopleQuery
 import com.mygallery.core.domain.suggestedSearches as buildSuggestedSearches
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.VisibleMediaDownload
 import com.mygallery.data.repository.GalleryRepository
+import com.mygallery.data.repository.PeopleRepository
 import com.mygallery.feature.ui.detail.PhotoEditor
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -64,6 +67,7 @@ data class LibraryUiState(
     val searchRequested: Boolean = false,
     val recentSearches: List<RecentSearch> = emptyList(),
     val suggestedSearches: List<SearchSuggestion> = emptyList(),
+    val people: List<Person> = emptyList(),
     val selectedIds: Set<String> = emptySet(),
     val busy: Boolean = false,
     val message: String? = null,
@@ -85,6 +89,7 @@ val LibraryUiState.visibleSearchResults: List<MediaItem>
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     private val repository: GalleryRepository,
+    private val peopleRepository: PeopleRepository,
     private val tdlibController: TdlibController,
     private val backupController: BackupController,
     private val photoEditor: PhotoEditor,
@@ -94,6 +99,7 @@ class LibraryViewModel @Inject constructor(
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(LibraryUiState())
     private var searchJob: kotlinx.coroutines.Job? = null
+    private var searchGeneration = 0L
     val uiState = mutableState.asStateFlow()
 
     init {
@@ -117,6 +123,11 @@ class LibraryViewModel @Inject constructor(
                         suggestedSearches = suggestions,
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            peopleRepository.observePeople().collect { people ->
+                mutableState.update { it.copy(people = people) }
             }
         }
         viewModelScope.launch {
@@ -337,6 +348,7 @@ class LibraryViewModel @Inject constructor(
         val normalized = request.normalized()
         searchJob?.cancel()
         searchJob = null
+        val generation = ++searchGeneration
         val range = try {
             searchDateRange(normalized)
         } catch (error: Exception) {
@@ -366,7 +378,9 @@ class LibraryViewModel @Inject constructor(
                 message = null,
             )
         }
+        val peopleQuery = parsePeopleQuery(normalized.query, mutableState.value.people)
         searchJob = viewModelScope.launch {
+            if (searchGeneration != generation) return@launch
             if (normalized.query.isNotBlank() || normalized.date.isNotBlank() ||
                 normalized.month.isNotBlank() || normalized.filter != SearchFilter.ALL
             ) {
@@ -379,25 +393,33 @@ class LibraryViewModel @Inject constructor(
                 }
             }
             try {
-                repository.searchMediaWithFilter(
-                    query = normalized.query,
+                repository.searchMediaWithPeople(
+                    query = peopleQuery.remainingQuery,
+                    personIds = peopleQuery.personIds,
                     fromTime = range.fromTime,
                     toTime = range.toTime,
                     filter = normalized.filter,
                 ).collect { results ->
-                    mutableState.update { it.copy(searchResults = results) }
+                    if (searchGeneration == generation) {
+                        mutableState.update { state ->
+                            if (state.searchRequested) state.copy(searchResults = results) else state
+                        }
+                    }
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                mutableState.update {
-                    it.copy(message = error.message ?: "Search could not be completed.")
+                if (searchGeneration == generation) {
+                    mutableState.update {
+                        it.copy(message = error.message ?: "Search could not be completed.")
+                    }
                 }
             }
         }
     }
 
     fun clearSearch() {
+        searchGeneration++
         searchJob?.cancel()
         searchJob = null
         mutableState.update { state ->

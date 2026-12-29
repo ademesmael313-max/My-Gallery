@@ -130,6 +130,7 @@ fun Phase5TabScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         when (tab) {
             GalleryTab.SEARCH -> SearchContent(state, viewModel, ::open, viewerId == null)
+            GalleryTab.PEOPLE -> PeopleScreen(sharedTransitionScope = sharedTransitionScope)
             GalleryTab.ALBUMS -> AlbumsContent(state, viewModel, ::open, viewerId == null)
             GalleryTab.LIBRARY -> LibraryContent(
                 state,
@@ -249,7 +250,7 @@ private fun SearchContent(
                     items = state.visibleSearchResults,
                     modifier = Modifier.fillMaxSize(),
                     selectedIds = state.selectedIds,
-                    onOpen = { item -> onOpen(item, state.visibleSearchResults) },
+                    onOpen = { item, _ -> onOpen(item, state.visibleSearchResults) },
                     onSelectionChanged = viewModel::toggleSelection,
                     onVisibleItemsChanged = viewModel::setVisibleItems,
                     downloadsEnabled = downloadsEnabled,
@@ -520,6 +521,7 @@ internal fun PhotoGrid(
     onSelectionChanged: (String) -> Unit,
     onVisibleItemsChanged: (List<MediaItem>) -> Unit = {},
     downloadsEnabled: Boolean = true,
+    selectionEnabled: Boolean = true,
 ) {
     val listState = rememberLazyGridState()
     val visibleIndexes = listState.layoutInfo.visibleItemsInfo.map { it.index }
@@ -541,6 +543,7 @@ internal fun PhotoGrid(
                 selected = item.id in selectedIds,
                 onOpen = { onOpen(item, items) },
                 onSelectionChanged = onSelectionChanged,
+                selectionEnabled = selectionEnabled,
             )
         }
     }
@@ -553,17 +556,20 @@ private fun PhotoTile(
     onOpen: () -> Unit,
     onSelectionChanged: (String) -> Unit,
     modifier: Modifier = Modifier,
+    selectionEnabled: Boolean = true,
 ) {
     Box(modifier = modifier.aspectRatio(1f)) {
         MediaImage(
             item = item,
             modifier = Modifier.fillMaxSize().clickable(onClick = onOpen),
         )
-        Checkbox(
-            checked = selected,
-            onCheckedChange = { onSelectionChanged(item.id) },
-            modifier = Modifier.align(Alignment.TopEnd),
-        )
+        if (selectionEnabled) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { onSelectionChanged(item.id) },
+                modifier = Modifier.align(Alignment.TopEnd),
+            )
+        }
         if (item.isFavorite) {
             Text(
                 "♥",

@@ -12,6 +12,9 @@ data object PhotosRoute
 data object SearchRoute
 
 @Serializable
+data object PeopleRoute
+
+@Serializable
 data object AlbumsRoute
 
 @Serializable

@@ -6,6 +6,7 @@ import android.os.Build
 import com.mygallery.backup.Phase5WorkScheduler
 import com.mygallery.core.backup.backupIdempotencyTokenFromCaption
 import com.mygallery.core.domain.DownloadState
+import com.mygallery.core.people.FaceIndexingController
 import com.mygallery.core.tdlib.ChannelSyncState
 import com.mygallery.core.tdlib.ChannelSyncStatus
 import com.mygallery.core.tdlib.FloodWaitPolicy
@@ -20,7 +21,9 @@ import com.mygallery.core.tdlib.isPersistentTdlibMessageId
 import com.mygallery.core.tdlib.offscreenFileIds
 import com.mygallery.core.tdlib.thumbnailDownloadPriority
 import com.mygallery.core.tdlib.visibleFileIds as visibleDownloadFileIds
+import com.mygallery.data.local.FaceDataCipher
 import com.mygallery.data.local.MediaDao
+import com.mygallery.data.local.PeopleDao
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -58,6 +61,9 @@ class AndroidTdlibController @Inject constructor(
     @ApplicationContext private val context: Context,
     private val config: TdlibConfig,
     private val mediaDao: MediaDao,
+    private val peopleDao: PeopleDao,
+    private val faceDataCipher: FaceDataCipher,
+    private val faceIndexingController: FaceIndexingController,
     private val phase5WorkScheduler: Phase5WorkScheduler,
 ) : TdlibController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -980,6 +986,7 @@ class AndroidTdlibController @Inject constructor(
             complete = complete,
         )
         phase5WorkScheduler.scheduleSmartIndex()
+        faceIndexingController.schedule()
         // Indexing is deliberately separate from downloading. The visible grid supplies
         // the download window so thousands of history pages do not saturate TDLib.
         val total = response.optInt("total_count", -1).takeIf { it >= 0 }
@@ -1069,6 +1076,7 @@ class AndroidTdlibController @Inject constructor(
         val item = TdlibMessageMapper.toMediaItem(message, expectedChatId = chatId)
         mediaDao.saveLiveMessage(chatId, messageId, item)
         phase5WorkScheduler.scheduleSmartIndex()
+        faceIndexingController.schedule()
     }
 
     override fun setVisibleItems(items: List<VisibleMediaDownload>) {
@@ -1318,6 +1326,9 @@ class AndroidTdlibController @Inject constructor(
             }
         }
         if (completed) {
+            // Face indexing is independent of the Phase 7 smart index and is a no-op unless
+            // the user opted in and installed a verified model.
+            if (fullItem != null && path != null) faceIndexingController.schedule()
             fullItem?.let { item ->
                 if (item.smartStatus != "INDEXED" && item.smartStatus != "INDEXING" && path != null) {
                     // A newly available file can revive a missing/skipped row. Do not erase the
@@ -1359,7 +1370,10 @@ class AndroidTdlibController @Inject constructor(
     private fun clearCacheAfterLogout() {
         scope.launch {
             try {
+                faceIndexingController.stop()
+                peopleDao.clearPeopleData()
                 mediaDao.clearCache()
+                faceDataCipher.deleteKey()
                 mutableState.value = TdlibState(status = TdlibStatus.CLOSED)
             } catch (error: Exception) {
                 mutableState.value = TdlibState(
