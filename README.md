@@ -2,8 +2,9 @@
 
 A private, offline-first Android photo gallery backed by a user's Telegram channel through the
 official TDLib library. This branch contains the Phase 0 modular foundation, Phase 1 authentication
-and synchronization, and the Phase 2 timeline/progressive-image pipeline. Device acceptance remains
-pending; see [PHASE_1.md](PHASE_1.md) and [PHASE_2.md](PHASE_2.md).
+and synchronization, the Phase 2 timeline/progressive-image pipeline, and the Phase 3 photo viewer.
+Device acceptance remains pending; see [PHASE_1.md](PHASE_1.md), [PHASE_2.md](PHASE_2.md), and
+[PHASE_3.md](PHASE_3.md).
 
 ## Modules
 
@@ -12,7 +13,7 @@ pending; see [PHASE_1.md](PHASE_1.md) and [PHASE_2.md](PHASE_2.md).
 | `app` | Application/activity entry point, build-time local configuration, Hilt binding, official JSONJava TDLib implementation, message mapping, and background sync/downloads |
 | `core` | Domain models, connectivity contract, TDLib state/sync contracts, color/typography/shape/spacing/motion tokens, and Material 3 themes |
 | `data` | Room v3 database/DAO/entities/migrations, countable Paging repository, timeline metadata, and Android connectivity implementation |
-| `feature` | Animated login, timeline gallery/detail screens, MVVM ViewModels, gestures/selection, type-safe Navigation Compose routes, shared transitions, progressive Coil images, and UI states |
+| `feature` | Animated login, timeline gallery/detail screens, MVVM ViewModels, gestures/selection, type-safe Navigation Compose routes, shared transitions, progressive Coil images, photo gestures/info sheet, and UI states |
 
 The project uses Kotlin, Compose, Material 3, dynamic color on supported devices, minSdk 26,
 MVVM/UDF-style state flows, Coroutines/Flow, Hilt, Room, Paging 3, Coil 3, type-safe Navigation
@@ -57,6 +58,15 @@ recovery. The performance target remains 60/120 fps with 20,000+ photos and is n
 
 See [PHASE_2.md](PHASE_2.md) for implementation details and the remaining device/profile gate.
 
+## Phase 3 source included
+
+- Shared tile/viewer transitions with a mounted grid, ordered paging, pinch/double-tap zoom,
+  bounded fling, and interruptible swipe-down dismissal.
+- Predictive back, an animated metadata/EXIF sheet, ambient photo color, spring motion, haptics,
+  and system animation-scale handling.
+- Bounded viewer metadata windows and explicit grid/viewer download handoff. See
+  [PHASE_3.md](PHASE_3.md) for the interaction model and remaining device checks.
+
 ## Toolchain pins
 
 | Component | Version |
@@ -71,6 +81,8 @@ See [PHASE_2.md](PHASE_2.md) for implementation details and the remaining device
 | Room | 2.8.5 |
 | Paging | 3.5.3 |
 | Navigation Compose | 2.10.2 |
+| AndroidX Activity Compose | 1.13.1 |
+| AndroidX ExifInterface | 1.4.2 |
 | WorkManager | 2.12.0 |
 | Coil | 3.7.0 |
 | Coroutines | 1.11.0 |
@@ -139,12 +151,13 @@ checklists and current validation boundaries are in [PHASE_0.md](PHASE_0.md) and
 
 ## Current implementation boundary
 
-The source now contains Phase 1 authentication, sync, live-update, download, and logout paths, plus
-the Phase 2 timeline and progressive-image pipeline. A clean checkout still needs the native build
-step before TDLib can initialize on a device. This workspace has no Java/Android toolchain, so
-compilation, APK generation, installation, and the acceptance tests have not run. No synchronization,
-“new post within seconds,” or large-gallery performance result is claimed without a configured-device
-test. The 20,000-item performance test remains a later gate.
+The source now contains Phase 1 authentication, sync, live-update, download, and logout paths,
+the Phase 2 timeline and progressive-image pipeline, and the Phase 3 photo viewer. A clean checkout
+still needs the native build step before TDLib can initialize on a device. This workspace has no
+Android SDK or full Android Gradle toolchain; pure-Kotlin checks were run with a temporary compiler,
+but Android compilation, APK generation, installation, and device acceptance tests have not run. No
+synchronization, “new post within seconds,” or large-gallery performance result is claimed without a
+configured-device test. The 20,000-item performance test remains a later gate.
 
 ## Phase history
 
@@ -152,6 +165,8 @@ test. The 20,000-item performance test remains a later gate.
 - **Phase 1 foundation (merged):** the original offline Room/Paging/Compose skeleton, retained in
   the module split above.
 - **Phase 1 source:** authentication, channel sync, Room v2, live updates, downloads, and logout.
-- **Phase 2 source (this branch):** timeline gestures, countable paging, progressive images, Room v3,
-  and visible-window downloads; device/profile acceptance pending.
+- **Phase 2 (merged):** timeline gestures, countable paging, progressive images, Room v3, and
+  visible-window downloads; Android/device acceptance remains pending.
+- **Phase 3 source (this branch):** photo viewer gestures, shared transitions, predictive back,
+  metadata/EXIF sheet, ambient color, and animation-scale handling; device acceptance pending.
 - **Later:** hardening, process-death/WorkManager recovery if required, and performance validation.

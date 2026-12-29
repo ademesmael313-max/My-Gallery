@@ -2,7 +2,7 @@ package com.mygallery.feature.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Color
+import android.graphics.Color as AndroidColor
 import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -145,10 +145,10 @@ private fun blurBitmap(source: Bitmap): Bitmap {
                 for (dx in -1..1) {
                     val sampleX = (x + dx).coerceIn(0, width - 1)
                     val pixel = input[sampleY * width + sampleX]
-                    alpha += Color.alpha(pixel)
-                    red += Color.red(pixel)
-                    green += Color.green(pixel)
-                    blue += Color.blue(pixel)
+                    alpha += AndroidColor.alpha(pixel)
+                    red += AndroidColor.red(pixel)
+                    green += AndroidColor.green(pixel)
+                    blue += AndroidColor.blue(pixel)
                     samples++
                 }
             }

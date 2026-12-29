@@ -1,10 +1,13 @@
-@file:OptIn(ExperimentalSharedTransitionApi::class)
+@file:OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
 
 package com.mygallery.feature.ui.gallery
 
-import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,9 +32,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -40,19 +46,20 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
+import com.mygallery.core.domain.MediaItem
 import com.mygallery.feature.R
 import com.mygallery.feature.ui.components.ChannelSyncBanner
 import com.mygallery.feature.ui.components.LoadingMessage
 import com.mygallery.feature.ui.components.OfflineBanner
 import com.mygallery.feature.ui.components.StateMessage
 import com.mygallery.feature.ui.components.TdlibStatusBanner
+import com.mygallery.feature.ui.detail.DetailScreen
+import com.mygallery.feature.ui.detail.floatMotionSpec
+import com.mygallery.feature.ui.detail.rememberAnimationsEnabled
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GalleryScreen(
     sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
-    onOpenMedia: (String) -> Unit,
     viewModel: GalleryViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -64,121 +71,192 @@ fun GalleryScreen(
         pagingItems.loadState.prepend is LoadState.Error ||
         pagingItems.loadState.append is LoadState.Error
     val showLogoutConfirmation = rememberSaveable { mutableStateOf(false) }
+    var viewerVisible by rememberSaveable { mutableStateOf(false) }
+    var viewerMediaId by rememberSaveable { mutableStateOf<String?>(null) }
+    var viewerInitialItem by remember { mutableStateOf<MediaItem?>(null) }
+    var viewerCurrentItem by remember { mutableStateOf<MediaItem?>(null) }
+    var viewerSequence by remember { mutableStateOf<List<String>>(emptyList()) }
+    var viewerSharedExit by rememberSaveable { mutableStateOf(true) }
+    val viewerTransition = remember { MutableTransitionState(viewerVisible) }
+    val overlayActive = viewerVisible || viewerTransition.targetState ||
+        viewerTransition.currentState || !viewerTransition.isIdle
+    val animationsEnabled = rememberAnimationsEnabled()
+    // A touch/predictive dismissal keeps the viewer as the shared target until its overlay is
+    // removed. Only an ordinary/shared return swaps the source and target visibility.
+    val viewerSharedVisible = if (viewerSharedExit) viewerVisible else overlayActive
+    val sharedTransitionPending = viewerSharedExit && !viewerTransition.isIdle
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(stringResource(R.string.gallery_title))
-                        Text(
-                            text = stringResource(R.string.gallery_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-                actions = {
-                    IconButton(onClick = { showLogoutConfirmation.value = true }) {
-                        Icon(
-                            imageVector = Icons.Default.Logout,
-                            contentDescription = stringResource(R.string.logout),
-                        )
-                    }
-                },
-            )
-        },
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .padding(innerPadding)
-                .fillMaxSize(),
-        ) {
-            if (!uiState.isOnline) {
-                OfflineBanner(
-                    title = stringResource(R.string.offline_title),
-                    message = stringResource(R.string.offline_message),
-                )
-            }
-            TdlibStatusBanner(state = uiState.tdlib)
-            ChannelSyncBanner(
-                state = uiState.sync,
-                onRetry = { viewModel.syncChannel() },
-            )
+    LaunchedEffect(overlayActive) {
+        if (!overlayActive) {
+            viewerMediaId = null
+            viewerInitialItem = null
+            viewerCurrentItem = null
+            viewerSequence = emptyList()
+            viewerSharedExit = true
+        }
+    }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-            ) {
-                when {
-                    refreshState is LoadState.Loading && !hasItems -> {
-                        LoadingMessage(stringResource(R.string.loading_gallery))
-                    }
-                    refreshState is LoadState.Error && !hasItems -> {
-                        StateMessage(
-                            icon = Icons.Default.Refresh,
-                            title = stringResource(R.string.error_gallery_title),
-                            message = stringResource(R.string.error_gallery_message),
-                            actionLabel = stringResource(R.string.retry),
-                            onAction = { pagingItems.retry() },
-                        )
-                    }
-                    !hasItems -> {
-                        StateMessage(
-                            icon = if (uiState.isOnline) Icons.Default.Photo else Icons.Default.WifiOff,
-                            title = stringResource(
-                                if (uiState.isOnline) R.string.empty_gallery_title
-                                else R.string.empty_offline_title,
-                            ),
-                            message = stringResource(
-                                if (uiState.isOnline) R.string.empty_gallery_message
-                                else R.string.empty_offline_message,
-                            ),
-                        )
-                    }
-                    else -> {
-                        if (hasPagingError) {
-                            RefreshErrorBanner(onRetry = { pagingItems.retry() })
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(stringResource(R.string.gallery_title))
+                            Text(
+                                text = stringResource(R.string.gallery_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-                        TimelineGrid(
-                            pagingItems = pagingItems,
-                            sharedTransitionScope = sharedTransitionScope,
-                            animatedVisibilityScope = animatedVisibilityScope,
-                            onOpenMedia = onOpenMedia,
-                            onVisibleItemsChanged = viewModel::setVisibleItems,
-                            metadata = timelineMetadata,
-                        )
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                    ),
+                    actions = {
+                        IconButton(onClick = { showLogoutConfirmation.value = true }) {
+                            Icon(
+                                imageVector = Icons.Default.Logout,
+                                contentDescription = stringResource(R.string.logout),
+                            )
+                        }
+                    },
+                )
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .padding(innerPadding)
+                    .fillMaxSize(),
+            ) {
+                if (!uiState.isOnline) {
+                    OfflineBanner(
+                        title = stringResource(R.string.offline_title),
+                        message = stringResource(R.string.offline_message),
+                    )
+                }
+                TdlibStatusBanner(state = uiState.tdlib)
+                ChannelSyncBanner(
+                    state = uiState.sync,
+                    onRetry = { viewModel.syncChannel() },
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                ) {
+                    when {
+                        refreshState is LoadState.Loading && !hasItems -> {
+                            LoadingMessage(stringResource(R.string.loading_gallery))
+                        }
+                        refreshState is LoadState.Error && !hasItems -> {
+                            StateMessage(
+                                icon = Icons.Default.Refresh,
+                                title = stringResource(R.string.error_gallery_title),
+                                message = stringResource(R.string.error_gallery_message),
+                                actionLabel = stringResource(R.string.retry),
+                                onAction = { pagingItems.retry() },
+                            )
+                        }
+                        !hasItems -> {
+                            StateMessage(
+                                icon = if (uiState.isOnline) Icons.Default.Photo else Icons.Default.WifiOff,
+                                title = stringResource(
+                                    if (uiState.isOnline) R.string.empty_gallery_title
+                                    else R.string.empty_offline_title,
+                                ),
+                                message = stringResource(
+                                    if (uiState.isOnline) R.string.empty_gallery_message
+                                    else R.string.empty_offline_message,
+                                ),
+                            )
+                        }
+                        else -> {
+                            if (hasPagingError) {
+                                RefreshErrorBanner(onRetry = { pagingItems.retry() })
+                            }
+                            TimelineGrid(
+                                pagingItems = pagingItems,
+                                sharedTransitionScope = sharedTransitionScope,
+                                focusedMediaId = viewerMediaId,
+                                focusedItem = viewerCurrentItem,
+                                viewerSharedVisible = viewerSharedVisible,
+                                sharedTransitionPending = sharedTransitionPending,
+                                retainFocusedTile = overlayActive,
+                                downloadsEnabled = !overlayActive,
+                                animationsEnabled = animationsEnabled,
+                                onOpenMedia = { item, sequence ->
+                                    viewModel.setVisibleItems(emptyList())
+                                    viewerInitialItem = item
+                                    viewerCurrentItem = item
+                                    viewerSequence = sequence
+                                    viewerMediaId = item.id
+                                    viewerSharedExit = true
+                                    viewerVisible = true
+                                    viewerTransition.targetState = true
+                                },
+                                onVisibleItemsChanged = viewModel::setVisibleItems,
+                                metadata = timelineMetadata,
+                            )
+                        }
                     }
                 }
             }
         }
-    }
 
-    if (showLogoutConfirmation.value) {
-        AlertDialog(
-            onDismissRequest = { showLogoutConfirmation.value = false },
-            title = { Text(stringResource(R.string.logout_title)) },
-            text = { Text(stringResource(R.string.logout_message)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.logout()
-                        showLogoutConfirmation.value = false
+        AnimatedVisibility(
+            visibleState = viewerTransition,
+            modifier = Modifier.fillMaxSize(),
+            enter = fadeIn(animationSpec = floatMotionSpec(animationsEnabled)),
+            exit = fadeOut(animationSpec = floatMotionSpec(animationsEnabled)),
+        ) {
+            val id = viewerMediaId
+            if (id != null) {
+                DetailScreen(
+                    mediaId = id,
+                    initialItem = viewerInitialItem,
+                    viewerSequence = viewerSequence,
+                    sharedTransitionScope = sharedTransitionScope,
+                    sharedElementEnabled = viewerSharedExit || overlayActive,
+                    sharedElementVisible = viewerSharedVisible,
+                    downloadsEnabled = viewerVisible,
+                    onDismiss = { sharedElement ->
+                        viewModel.setVisibleItems(emptyList())
+                        viewerSharedExit = sharedElement
+                        viewerVisible = false
+                        viewerTransition.targetState = false
                     },
-                ) {
-                    Text(stringResource(R.string.logout_confirm))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLogoutConfirmation.value = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-        )
+                    onCurrentMediaChanged = { viewerMediaId = it },
+                    onCurrentItemChanged = { item ->
+                        if (item != null) viewerCurrentItem = item
+                    },
+                )
+            }
+        }
+
+        if (showLogoutConfirmation.value) {
+            AlertDialog(
+                onDismissRequest = { showLogoutConfirmation.value = false },
+                title = { Text(stringResource(R.string.logout_title)) },
+                text = { Text(stringResource(R.string.logout_message)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            viewModel.logout()
+                            showLogoutConfirmation.value = false
+                        },
+                    ) {
+                        Text(stringResource(R.string.logout_confirm))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showLogoutConfirmation.value = false }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                },
+            )
+        }
     }
 }
 
