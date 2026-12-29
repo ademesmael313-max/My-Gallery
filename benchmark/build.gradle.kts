@@ -28,10 +28,10 @@ android {
 }
 
 androidComponents {
-    beforeVariants(selector().all()) {
+    beforeVariants(selector().all()) { variantBuilder ->
         // Measure the same non-debuggable, lock-free app variant used by the custom benchmark
         // build type. The baseline-profile generator has its own plugin-managed variants.
-        enabled = buildType == "benchmark"
+        variantBuilder.enable = variantBuilder.buildType == "benchmark"
     }
 }
 
