@@ -153,8 +153,8 @@ fun InfoSheet(
                 } else {
                     if (item.isCompressedPhoto) {
                         Text(
-                            text = "Compressed Telegram photo: only the posting date exists. " +
-                                "Telegram did not provide EXIF metadata for this post.",
+                            text = "Compressed cloud photo: only the posting date exists. " +
+                                "The cloud provider did not provide EXIF metadata for this post.",
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(bottom = 12.dp),

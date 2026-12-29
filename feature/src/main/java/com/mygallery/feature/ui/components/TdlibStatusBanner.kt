@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import com.mygallery.core.error.UserErrorMessage
 import com.mygallery.core.theme.GallerySpacing
 import com.mygallery.core.tdlib.TdlibState
 import com.mygallery.core.tdlib.TdlibStatus
@@ -35,7 +36,10 @@ fun TdlibStatusBanner(
         if (isError) R.string.tdlib_error_title else R.string.tdlib_title,
     )
     val message = when {
-        isError -> state.message ?: stringResource(R.string.tdlib_error_message)
+        isError -> UserErrorMessage.fromMessage(
+            state.message,
+            stringResource(R.string.tdlib_error_message),
+        )
         else -> stringResource(
             when (state.status) {
                 TdlibStatus.STARTING -> R.string.tdlib_starting

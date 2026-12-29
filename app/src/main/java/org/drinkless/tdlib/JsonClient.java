@@ -11,11 +11,9 @@ package org.drinkless.tdlib;
  */
 public final class JsonClient {
     static {
-        try {
-            System.loadLibrary("tdjsonjava");
-        } catch (UnsatisfiedLinkError e) {
-            e.printStackTrace();
-        }
+        // The controller loads the library first and reports a generic, non-sensitive error.
+        // Never print a stack trace here: native loading failures can contain local paths.
+        System.loadLibrary("tdjsonjava");
     }
 
     /**

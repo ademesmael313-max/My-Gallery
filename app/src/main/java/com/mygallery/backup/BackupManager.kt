@@ -14,8 +14,10 @@ import com.mygallery.core.backup.BackupItem
 import com.mygallery.core.backup.BackupSettings
 import com.mygallery.core.backup.BackupSource
 import com.mygallery.core.backup.BackupState
+import com.mygallery.core.backup.BackupRecoveryPolicy
 import com.mygallery.core.backup.backupCaption
 import com.mygallery.core.backup.backupIdempotencyToken
+import com.mygallery.core.error.UserErrorMessage
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.UploadedDocument
 import com.mygallery.core.tdlib.isPersistentTdlibMessageId
@@ -115,13 +117,16 @@ class BackupManager @Inject constructor(
         val record = mediaDao.backupById(backupId)
             ?: throw IllegalArgumentException("Backup record not found.")
         if (record.state == BackupState.VERIFIED.name) return@withLock
-        val mustReconcile = record.sendAttempted || record.remoteMessageId != 0L ||
-            record.state == BackupState.UPLOADING.name || record.state == BackupState.RECONCILE.name
+        val retryState = BackupRecoveryPolicy.retryState(
+            state = BackupState.valueOf(record.state),
+            sendAttempted = record.sendAttempted,
+            remoteMessageId = record.remoteMessageId,
+        )
         mediaDao.replaceBackup(
             record.copy(
                 // An attempted row stays reconcile-only. A known pre-send failure can retry safely.
-                state = if (mustReconcile) BackupState.RECONCILE.name else BackupState.RETRY.name,
-                progress = if (mustReconcile) record.progress else 0,
+                state = retryState.name,
+                progress = if (retryState == BackupState.RECONCILE) record.progress else 0,
                 errorMessage = null,
                 updatedAt = System.currentTimeMillis(),
             ),
@@ -325,8 +330,11 @@ class BackupManager @Inject constructor(
                 throw IllegalStateException("The selected file is unavailable.")
             }
 
-            val mustReconcile = current.sendAttempted || current.remoteMessageId != 0L ||
-                current.state == BackupState.UPLOADING.name || current.state == BackupState.RECONCILE.name
+            val mustReconcile = BackupRecoveryPolicy.mayHaveBeenSent(
+                state = BackupState.valueOf(current.state),
+                sendAttempted = current.sendAttempted,
+                remoteMessageId = current.remoteMessageId,
+            )
 
             // A persistent server message ID is the strongest recovery hint. Temporary IDs remain
             // hints only; marker/local history recovers and resolves them instead.
@@ -345,7 +353,7 @@ class BackupManager @Inject constructor(
                         remoteMessageId = 0L,
                         sendAttempted = true,
                         state = BackupState.RECONCILE.name,
-                        errorMessage = error.message,
+                        errorMessage = UserErrorMessage.from(error, RECONCILE_MESSAGE),
                         updatedAt = System.currentTimeMillis(),
                     )
                     mediaDao.replaceBackup(current)
@@ -392,7 +400,7 @@ class BackupManager @Inject constructor(
                             remoteMessageId = 0L,
                             sendAttempted = true,
                             state = BackupState.RECONCILE.name,
-                            errorMessage = error.message,
+                            errorMessage = UserErrorMessage.from(error, RECONCILE_MESSAGE),
                             updatedAt = System.currentTimeMillis(),
                         )
                         mediaDao.replaceBackup(current)
@@ -408,7 +416,12 @@ class BackupManager @Inject constructor(
                 return ProcessOutcome(retry = true, retryableFailure = true)
             }
 
-            if (mustReconcile || current.sendAttempted || current.state == BackupState.UPLOADING.name) {
+            if (mustReconcile || BackupRecoveryPolicy.mayHaveBeenSent(
+                    state = BackupState.valueOf(current.state),
+                    sendAttempted = current.sendAttempted,
+                    remoteMessageId = current.remoteMessageId,
+                )
+            ) {
                 // TDLib may still be restoring an outgoing message, or the network may have hidden
                 // the response. No matching result is not proof that it was not sent.
                 current = current.copy(
@@ -480,35 +493,46 @@ class BackupManager @Inject constructor(
             markVerified(current, uploaded, sourceFile.length())
             return ProcessOutcome(retry = false)
         } catch (error: CancellationException) {
-            val mayHaveSent = current.sendAttempted || current.remoteMessageId != 0L ||
-                current.state == BackupState.UPLOADING.name
-            val state = if (mayHaveSent) {
-                BackupState.RECONCILE.name
-            } else if (isPaused) {
-                BackupState.PENDING.name
-            } else {
-                BackupState.RETRY.name
-            }
+            val mayHaveSent = BackupRecoveryPolicy.mayHaveBeenSent(
+                state = BackupState.valueOf(current.state),
+                sendAttempted = current.sendAttempted,
+                remoteMessageId = current.remoteMessageId,
+            )
+            val state = BackupRecoveryPolicy.cancellationState(
+                state = BackupState.valueOf(current.state),
+                sendAttempted = current.sendAttempted,
+                remoteMessageId = current.remoteMessageId,
+                paused = isPaused,
+            )
             mediaDao.replaceBackup(
                 current.copy(
-                    state = state,
+                    state = state.name,
                     errorMessage = if (mayHaveSent) PAUSE_MESSAGE else current.errorMessage,
                     updatedAt = System.currentTimeMillis(),
                 ),
             )
             throw error
         } catch (error: Exception) {
-            val mayHaveSent = current.sendAttempted || current.remoteMessageId != 0L ||
-                current.state == BackupState.UPLOADING.name || current.state == BackupState.RECONCILE.name
+            val currentState = BackupState.valueOf(current.state)
+            val mayHaveSent = BackupRecoveryPolicy.mayHaveBeenSent(
+                state = currentState,
+                sendAttempted = current.sendAttempted,
+                remoteMessageId = current.remoteMessageId,
+            )
             val permanent = isPermanentFailure(error)
+            val failureState = BackupRecoveryPolicy.failureState(
+                state = currentState,
+                sendAttempted = current.sendAttempted,
+                remoteMessageId = current.remoteMessageId,
+                permanent = permanent,
+            )
             mediaDao.replaceBackup(
                 current.copy(
-                    state = when {
-                        mayHaveSent -> BackupState.RECONCILE.name
-                        permanent -> BackupState.FAILED.name
-                        else -> BackupState.RETRY.name
-                    },
-                    errorMessage = error.message ?: error.javaClass.simpleName,
+                    state = failureState.name,
+                    errorMessage = UserErrorMessage.from(
+                        error,
+                        "Backup could not be completed. Your local file was kept; try again or reconcile the previous attempt.",
+                    ),
                     updatedAt = System.currentTimeMillis(),
                 ),
             )
@@ -727,8 +751,10 @@ class BackupManager @Inject constructor(
     override suspend fun freeUpSpace(backupId: String) {
         val record = mediaDao.backupById(backupId)
             ?: throw IllegalArgumentException("Backup record not found.")
-        if (record.state != BackupState.VERIFIED.name || record.verifiedAt <= 0L ||
-            record.remoteFileId.isBlank() || !isPersistentTdlibMessageId(record.remoteMessageId)
+        if (!BackupRecoveryPolicy.canDeleteVerifiedSource(
+                state = BackupState.valueOf(record.state),
+                verifiedAt = record.verifiedAt,
+            ) || record.remoteFileId.isBlank() || !isPersistentTdlibMessageId(record.remoteMessageId)
         ) {
             throw IllegalStateException("Local files can be removed only after upload verification.")
         }

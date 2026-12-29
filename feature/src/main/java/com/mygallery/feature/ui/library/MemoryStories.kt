@@ -44,12 +44,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.storyDestination
+import com.mygallery.feature.R
 import com.mygallery.feature.ui.components.MediaImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -75,6 +77,7 @@ internal fun MemoryStoryReel(
     var playing by rememberSaveable { mutableStateOf(true) }
     val safeIndex = index.coerceIn(0, items.lastIndex)
     val item = items[safeIndex]
+    val memoryPhotoLabel = stringResource(R.string.memory_photo)
     val motion = remember(item.id) { Animatable(0f) }
     val visibleCallback = rememberUpdatedState(onVisibleItemsChanged)
 
@@ -120,7 +123,7 @@ internal fun MemoryStoryReel(
                             translationX = -12f + 24f * progress
                         },
                     contentScale = ContentScale.Crop,
-                    contentDescription = item.caption.ifBlank { "Memory photo" },
+                    contentDescription = item.caption.ifBlank { memoryPhotoLabel },
                     showCloudStatus = true,
                 )
                 IconButton(
@@ -129,7 +132,7 @@ internal fun MemoryStoryReel(
                 ) {
                     Icon(
                         imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (playing) "Pause memories" else "Play memories",
+                        contentDescription = if (playing) stringResource(R.string.pause_memories) else stringResource(R.string.play_memories),
                         tint = Color.White,
                     )
                 }
@@ -140,7 +143,7 @@ internal fun MemoryStoryReel(
             ) {
                 Text(
                     text = "${safeIndex + 1}/${items.size}  " +
-                        item.caption.ifBlank { item.fileName.ifBlank { "Memory photo" } },
+                        item.caption.ifBlank { item.fileName.ifBlank { memoryPhotoLabel } },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall,
@@ -170,6 +173,7 @@ internal fun MemoryStoryViewer(
     var playing by remember { mutableStateOf(true) }
     val safeIndex = index.coerceIn(0, items.lastIndex)
     val item = items[safeIndex]
+    val memoryPhotoLabel = stringResource(R.string.memory_photo)
     val storyIds = items.map { it.id }
     val motion = remember(item.id) { Animatable(0f) }
     val dismiss = remember { Animatable(0f) }
@@ -235,7 +239,7 @@ internal fun MemoryStoryViewer(
                             translationX = -18f + 36f * progress
                         },
                     contentScale = ContentScale.Crop,
-                    contentDescription = item.caption.ifBlank { "Memory photo" },
+                    contentDescription = item.caption.ifBlank { memoryPhotoLabel },
                 )
                 Box(
                     modifier = Modifier
@@ -329,14 +333,14 @@ internal fun MemoryStoryViewer(
                         IconButton(onClick = { playing = !playing }) {
                             Icon(
                                 imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (playing) "Pause story" else "Play story",
+                                contentDescription = if (playing) stringResource(R.string.pause_story) else stringResource(R.string.play_story),
                                 tint = Color.White,
                             )
                         }
                         IconButton(onClick = latestOnDismiss.value) {
                             Icon(
                                 imageVector = Icons.Filled.Close,
-                                contentDescription = "Close stories",
+                                contentDescription = stringResource(R.string.close_stories),
                                 tint = Color.White,
                             )
                         }

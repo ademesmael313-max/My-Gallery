@@ -26,9 +26,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.feature.R
 import com.mygallery.core.domain.MediaKind
 import java.io.File
 
@@ -45,12 +47,18 @@ fun MediaImage(
     var thumbnailFailed by remember(thumbnailPath) { mutableStateOf(false) }
     var fullFailed by remember(fullPath) { mutableStateOf(false) }
     val miniature = remember(item.minithumbnail) { decodeMinithumbnail(item.minithumbnail) }
+    val defaultDescription = if (item.kind == MediaKind.VIDEO) {
+        stringResource(R.string.video_thumbnail)
+    } else {
+        stringResource(R.string.photo_thumbnail)
+    }
+    val description = contentDescription ?: item.caption.ifBlank { defaultDescription }
 
     Box(
         modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        // The lowest layer is always present when Telegram supplied minithumbnail bytes.
+        // The lowest layer is always present when the cloud provider supplied minithumbnail bytes.
         // It remains visible while either network file is decoding or downloading.
         if (miniature != null) {
             Image(
@@ -68,7 +76,11 @@ fun MediaImage(
                 } else {
                     Icons.Default.Photo
                 },
-                contentDescription = null,
+                contentDescription = if (miniature == null && thumbnailPath == null && fullPath == null) {
+                    description
+                } else {
+                    null
+                },
                 modifier = Modifier.size(40.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -77,7 +89,7 @@ fun MediaImage(
         if (thumbnailPath != null && thumbnailPath != fullPath && !thumbnailFailed) {
             AsyncImage(
                 model = File(thumbnailPath),
-                contentDescription = if (fullPath == null) contentDescription else null,
+                contentDescription = if (fullPath == null) description else null,
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
                 onError = { thumbnailFailed = true },
@@ -88,7 +100,7 @@ fun MediaImage(
         if (fullPath != null && !fullFailed) {
             AsyncImage(
                 model = File(fullPath),
-                contentDescription = contentDescription,
+                contentDescription = description,
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
                 onError = { fullFailed = true },

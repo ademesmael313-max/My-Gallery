@@ -3,3 +3,10 @@
 telegram.api_id=
 telegram.api_hash=
 telegram.invite_link=
+
+# Optional for debug/benchmark builds. Required for a signed release APK.
+# Use an absolute path or a path relative to the repository root. Do not commit this file.
+signing.storeFile=
+signing.storePassword=
+signing.keyAlias=
+signing.keyPassword=

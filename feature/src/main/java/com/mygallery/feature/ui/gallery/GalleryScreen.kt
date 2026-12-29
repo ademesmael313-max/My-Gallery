@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Explore
@@ -30,10 +32,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -126,55 +127,18 @@ fun GalleryScreen(
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
-                TopAppBar(
-                    navigationIcon = {
-                        if (onExitMonth != null) {
-                            IconButton(onClick = onExitMonth) {
-                                Icon(
-                                    imageVector = Icons.Default.ArrowBack,
-                                    contentDescription = stringResource(R.string.back),
-                                )
-                            }
-                        }
+                GalleryTopBar(
+                    title = initialMonth?.let {
+                        DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault()).format(it)
+                    } ?: stringResource(R.string.gallery_title),
+                    subtitle = if (initialMonth == null) {
+                        stringResource(R.string.gallery_subtitle)
+                    } else {
+                        stringResource(R.string.month_view_subtitle)
                     },
-                    title = {
-                        Column {
-                            Text(
-                                text = initialMonth?.let {
-                                    DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
-                                        .format(it)
-                                } ?: stringResource(R.string.gallery_title),
-                            )
-                            Text(
-                                text = if (initialMonth == null) {
-                                    stringResource(R.string.gallery_subtitle)
-                                } else {
-                                    stringResource(R.string.month_view_subtitle)
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                    ),
-                    actions = {
-                        if (onDiscover != null) {
-                            IconButton(onClick = onDiscover) {
-                                Icon(
-                                    imageVector = Icons.Default.Explore,
-                                    contentDescription = stringResource(R.string.discover_title),
-                                )
-                            }
-                        }
-                        IconButton(onClick = { showLogoutConfirmation.value = true }) {
-                            Icon(
-                                imageVector = Icons.Default.Logout,
-                                contentDescription = stringResource(R.string.logout),
-                            )
-                        }
-                    },
+                    onExitMonth = onExitMonth,
+                    onDiscover = onDiscover,
+                    onLogout = { showLogoutConfirmation.value = true },
                 )
             },
         ) { innerPadding ->
@@ -348,6 +312,60 @@ private fun RefreshErrorBanner(onRetry: () -> Unit) {
             )
             TextButton(onClick = onRetry) {
                 Text(stringResource(R.string.retry))
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryTopBar(
+    title: String,
+    subtitle: String,
+    onExitMonth: (() -> Unit)?,
+    onDiscover: (() -> Unit)?,
+    onLogout: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.statusBars),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onExitMonth != null) {
+                IconButton(onClick = onExitMonth) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowBack,
+                        contentDescription = stringResource(R.string.back),
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                Text(text = title, style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (onDiscover != null) {
+                IconButton(onClick = onDiscover) {
+                    Icon(
+                        imageVector = Icons.Default.Explore,
+                        contentDescription = stringResource(R.string.discover_title),
+                    )
+                }
+            }
+            IconButton(onClick = onLogout) {
+                Icon(
+                    imageVector = Icons.Default.Logout,
+                    contentDescription = stringResource(R.string.logout),
+                )
             }
         }
     }

@@ -5,6 +5,7 @@ import com.mygallery.core.domain.FaceEmbedding
 import com.mygallery.core.domain.cosineSimilarity
 import com.mygallery.core.domain.faceIndexRetryDelay
 import com.mygallery.core.domain.groupFaces
+import com.mygallery.core.error.UserErrorMessage
 import com.mygallery.data.local.FaceCorrectionEntity
 import com.mygallery.data.local.FaceDataCipher
 import com.mygallery.data.local.FaceEntity
@@ -283,7 +284,7 @@ class FaceIndexer @Inject constructor(
                 status = status,
                 attempts = attempts,
                 nextAttemptAt = if (status == "FAILED") now + faceIndexRetryDelay(attempts) else 0L,
-                error = error.message?.take(300) ?: "Face indexing failed.",
+                error = UserErrorMessage.from(error, "Face indexing failed. Cached face data was kept."),
                 indexedAt = previous?.indexedAt ?: 0L,
                 sourceSignature = signature,
                 modelVersion = modelVersion,

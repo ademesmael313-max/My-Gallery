@@ -313,7 +313,7 @@ private fun LockedSection(
             }
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                biometricMessage = errString.toString()
+                biometricMessage = context.getString(R.string.app_lock_authentication_error)
             }
 
             override fun onAuthenticationFailed() {
