@@ -58,4 +58,6 @@
     <string name="sync_in_progress_message">Indexing photos and image documents in the background.</string>
     <string name="sync_error_title">Channel sync needs attention</string>
     <string name="sync_error_message">Cached photos remain available. Retry to resume from the saved cursor.</string>
+    <string name="selection_selected">%1$d selected</string>
+    <string name="selection_done">Finish selection</string>
 </resources>

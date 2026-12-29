@@ -14,6 +14,8 @@ import com.mygallery.core.domain.MediaKind
         Index(value = ["taken_at"]),
         Index(value = ["chat_id", "message_id"], unique = true),
         Index(value = ["remote_file_id"]),
+        Index(value = ["thumbnail_file_id"]),
+        Index(value = ["thumbnail_remote_file_id"]),
         Index(value = ["album_id"]),
     ],
 )
@@ -34,6 +36,16 @@ data class MediaItemEntity(
     val caption: String = "",
     @ColumnInfo(name = "album_id") val albumId: Long = 0,
     @ColumnInfo(name = "edit_date") val editDate: Long = 0,
+    val minithumbnail: String = "",
+    @ColumnInfo(name = "minithumbnail_width") val minithumbnailWidth: Int = 0,
+    @ColumnInfo(name = "minithumbnail_height") val minithumbnailHeight: Int = 0,
+    @ColumnInfo(name = "thumbnail_path") val thumbnailPath: String? = null,
+    @ColumnInfo(name = "thumbnail_remote_file_id") val thumbnailRemoteFileId: String = "",
+    @ColumnInfo(name = "thumbnail_file_id") val thumbnailFileId: Int = 0,
+    @ColumnInfo(name = "thumbnail_width") val thumbnailWidth: Int = 0,
+    @ColumnInfo(name = "thumbnail_height") val thumbnailHeight: Int = 0,
+    @ColumnInfo(name = "thumbnail_download_state")
+    val thumbnailDownloadState: DownloadState = DownloadState.NOT_DOWNLOADED,
 )
 
 fun MediaItemEntity.toMediaItem(): MediaItem = MediaItem(
@@ -53,21 +65,73 @@ fun MediaItemEntity.toMediaItem(): MediaItem = MediaItem(
     caption = caption,
     albumId = albumId,
     editDate = editDate,
+    minithumbnail = minithumbnail,
+    minithumbnailWidth = minithumbnailWidth,
+    minithumbnailHeight = minithumbnailHeight,
+    thumbnailPath = thumbnailPath,
+    thumbnailRemoteFileId = thumbnailRemoteFileId,
+    thumbnailFileId = thumbnailFileId,
+    thumbnailWidth = thumbnailWidth,
+    thumbnailHeight = thumbnailHeight,
+    thumbnailDownloadState = thumbnailDownloadState,
 )
 
-/** Preserve an existing local download only when the incoming message still has the same file. */
+/** Preserve each cached source independently when a fresh TDLib message is indexed. */
 internal fun MediaItemEntity.withPreservedDownload(previous: MediaItemEntity?): MediaItemEntity {
-    if (previous == null || localPath != null) return this
-    val sameNativeFile = tdlibFileId != 0 && previous.tdlibFileId == tdlibFileId
-    val sameRemoteFile = remoteFileId.isNotEmpty() && previous.remoteFileId == remoteFileId
-    // v1 stored a numeric remote_file_id and had no native file.id column. The migration keeps
-    // that value as text and leaves native id zero; retain its path for the same message instead
-    // of dropping an existing download when the first v2 message arrives.
+    if (previous == null) return this
+    val hasIncomingFullIdentity = tdlibFileId != 0 || remoteFileId.isNotEmpty()
+    val effectiveFullFileId = if (hasIncomingFullIdentity) tdlibFileId else previous.tdlibFileId
+    val effectiveRemoteFileId = if (hasIncomingFullIdentity) remoteFileId else previous.remoteFileId
+    val sameNativeFile = effectiveFullFileId != 0 && previous.tdlibFileId == effectiveFullFileId
+    val sameRemoteFile = effectiveRemoteFileId.isNotEmpty() &&
+        previous.remoteFileId == effectiveRemoteFileId
+    // v1 stored a numeric remote_file_id and had no native file.id column.
     val legacyNumericRemoteId = previous.tdlibFileId == 0 &&
-        previous.remoteFileId.toLongOrNull() != null
-    return if (sameNativeFile || sameRemoteFile || legacyNumericRemoteId) {
-        copy(localPath = previous.localPath, downloadState = previous.downloadState)
+        previous.remoteFileId.toLongOrNull() != null &&
+        effectiveRemoteFileId.toLongOrNull() == null
+    val sameFullFile = sameNativeFile || sameRemoteFile || legacyNumericRemoteId
+    val fullFileChanged = hasIncomingFullIdentity && !sameFullFile
+    val hasIncomingThumbnailIdentity = thumbnailFileId != 0 || thumbnailRemoteFileId.isNotEmpty()
+    val effectiveThumbnailFileId = if (hasIncomingThumbnailIdentity || fullFileChanged) {
+        thumbnailFileId
     } else {
-        this
+        previous.thumbnailFileId
     }
+    val effectiveThumbnailRemoteId = if (hasIncomingThumbnailIdentity || fullFileChanged) {
+        thumbnailRemoteFileId
+    } else {
+        previous.thumbnailRemoteFileId
+    }
+    val sameThumbnail =
+        (effectiveThumbnailFileId != 0 && previous.thumbnailFileId == effectiveThumbnailFileId) ||
+            (effectiveThumbnailRemoteId.isNotEmpty() &&
+                previous.thumbnailRemoteFileId == effectiveThumbnailRemoteId)
+
+    return copy(
+        tdlibFileId = effectiveFullFileId,
+        remoteFileId = effectiveRemoteFileId,
+        localPath = if (sameFullFile && localPath == null) previous.localPath else localPath,
+        downloadState = if (sameFullFile && localPath == null) {
+            previous.downloadState
+        } else {
+            downloadState
+        },
+        thumbnailPath = if (sameThumbnail && thumbnailPath == null) {
+            previous.thumbnailPath
+        } else {
+            thumbnailPath
+        },
+        thumbnailDownloadState = if (sameThumbnail && thumbnailPath == null) {
+            previous.thumbnailDownloadState
+        } else {
+            thumbnailDownloadState
+        },
+        minithumbnail = minithumbnail.ifEmpty { previous.minithumbnail },
+        minithumbnailWidth = if (minithumbnailWidth == 0) previous.minithumbnailWidth else minithumbnailWidth,
+        minithumbnailHeight = if (minithumbnailHeight == 0) previous.minithumbnailHeight else minithumbnailHeight,
+        thumbnailWidth = if (thumbnailWidth == 0) previous.thumbnailWidth else thumbnailWidth,
+        thumbnailHeight = if (thumbnailHeight == 0) previous.thumbnailHeight else thumbnailHeight,
+        thumbnailFileId = effectiveThumbnailFileId,
+        thumbnailRemoteFileId = effectiveThumbnailRemoteId,
+    )
 }

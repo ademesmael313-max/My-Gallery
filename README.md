@@ -1,9 +1,9 @@
 # My-Gallery
 
 A private, offline-first Android photo gallery backed by a user's Telegram channel through the
-official TDLib library. This branch contains the Phase 0 modular foundation and Phase 1 source
-for authentication, channel synchronization, live updates, and logout. Device acceptance remains
-pending; see [PHASE_1.md](PHASE_1.md).
+official TDLib library. This branch contains the Phase 0 modular foundation, Phase 1 authentication
+and synchronization, and the Phase 2 timeline/progressive-image pipeline. Device acceptance remains
+pending; see [PHASE_1.md](PHASE_1.md) and [PHASE_2.md](PHASE_2.md).
 
 ## Modules
 
@@ -11,8 +11,8 @@ pending; see [PHASE_1.md](PHASE_1.md).
 | --- | --- |
 | `app` | Application/activity entry point, build-time local configuration, Hilt binding, official JSONJava TDLib implementation, message mapping, and background sync/downloads |
 | `core` | Domain models, connectivity contract, TDLib state/sync contracts, color/typography/shape/spacing/motion tokens, and Material 3 themes |
-| `data` | Room v2 database/DAO/entities/migration, Paging repository, and Android connectivity implementation |
-| `feature` | Animated login, gallery/detail screens, MVVM ViewModels, type-safe Navigation Compose routes, shared transitions, Coil images, and UI states |
+| `data` | Room v3 database/DAO/entities/migrations, countable Paging repository, timeline metadata, and Android connectivity implementation |
+| `feature` | Animated login, timeline gallery/detail screens, MVVM ViewModels, gestures/selection, type-safe Navigation Compose routes, shared transitions, progressive Coil images, and UI states |
 
 The project uses Kotlin, Compose, Material 3, dynamic color on supported devices, minSdk 26,
 MVVM/UDF-style state flows, Coroutines/Flow, Hilt, Room, Paging 3, Coil 3, type-safe Navigation
@@ -46,6 +46,16 @@ recovery. The performance target remains 60/120 fps with 20,000+ photos and is n
   album ID, MIME type, local path, and download state in Room v2.
 - Live new, edited, deleted, and file-completion updates.
 - Confirmed logout of the TDLib session and clearing of the local gallery/sync cache.
+
+## Phase 2 source included
+
+- Date-grouped day/month/year timeline with sticky headers, continuous pinch zoom, a haptic scrubber,
+  and long-press/drag multi-selection with edge auto-scroll.
+- Countable Paging placeholders and bounded jump loading for large galleries.
+- Blurred minithumbnail → thumbnail → full-image layers, with independent Room v3 source metadata.
+- Visible-window download priorities, active off-screen cancellation, and stale-request protection.
+
+See [PHASE_2.md](PHASE_2.md) for implementation details and the remaining device/profile gate.
 
 ## Toolchain pins
 
@@ -129,17 +139,19 @@ checklists and current validation boundaries are in [PHASE_0.md](PHASE_0.md) and
 
 ## Current implementation boundary
 
-The source now contains Phase 1 authentication, sync, live-update, download, and logout paths.
-A clean checkout still needs the native build step before TDLib can initialize on a device. This
-workspace has no Java/Android toolchain, so compilation, APK generation, installation, and the
-acceptance tests have not run. No synchronization or “new post within seconds” result is claimed
-without a configured-device test. The 20,000-item performance test remains a later gate.
+The source now contains Phase 1 authentication, sync, live-update, download, and logout paths, plus
+the Phase 2 timeline and progressive-image pipeline. A clean checkout still needs the native build
+step before TDLib can initialize on a device. This workspace has no Java/Android toolchain, so
+compilation, APK generation, installation, and the acceptance tests have not run. No synchronization,
+“new post within seconds,” or large-gallery performance result is claimed without a configured-device
+test. The 20,000-item performance test remains a later gate.
 
 ## Phase history
 
 - **Phase 0 (merged):** modules, themes/tokens, and guarded official TDLib bootstrap.
 - **Phase 1 foundation (merged):** the original offline Room/Paging/Compose skeleton, retained in
   the module split above.
-- **Phase 1 source (this branch):** authentication, channel sync, Room v2, live updates, downloads,
-  and logout; device acceptance pending.
+- **Phase 1 source:** authentication, channel sync, Room v2, live updates, downloads, and logout.
+- **Phase 2 source (this branch):** timeline gestures, countable paging, progressive images, Room v3,
+  and visible-window downloads; device/profile acceptance pending.
 - **Later:** hardening, process-death/WorkManager recovery if required, and performance validation.

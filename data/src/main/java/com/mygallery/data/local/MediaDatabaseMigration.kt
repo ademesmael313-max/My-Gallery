@@ -69,3 +69,29 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
         )
     }
 }
+
+/** Adds independent progressive-image sources without deleting any cached full images. */
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL("ALTER TABLE `media_items` ADD COLUMN `minithumbnail` TEXT NOT NULL DEFAULT ''")
+        database.execSQL("ALTER TABLE `media_items` ADD COLUMN `minithumbnail_width` INTEGER NOT NULL DEFAULT 0")
+        database.execSQL("ALTER TABLE `media_items` ADD COLUMN `minithumbnail_height` INTEGER NOT NULL DEFAULT 0")
+        database.execSQL("ALTER TABLE `media_items` ADD COLUMN `thumbnail_path` TEXT")
+        database.execSQL("ALTER TABLE `media_items` ADD COLUMN `thumbnail_remote_file_id` TEXT NOT NULL DEFAULT ''")
+        database.execSQL("ALTER TABLE `media_items` ADD COLUMN `thumbnail_file_id` INTEGER NOT NULL DEFAULT 0")
+        database.execSQL("ALTER TABLE `media_items` ADD COLUMN `thumbnail_width` INTEGER NOT NULL DEFAULT 0")
+        database.execSQL("ALTER TABLE `media_items` ADD COLUMN `thumbnail_height` INTEGER NOT NULL DEFAULT 0")
+        database.execSQL(
+            "ALTER TABLE `media_items` ADD COLUMN `thumbnail_download_state` TEXT NOT NULL " +
+                "DEFAULT 'NOT_DOWNLOADED'",
+        )
+        database.execSQL(
+            "CREATE INDEX `index_media_items_thumbnail_file_id` " +
+                "ON `media_items` (`thumbnail_file_id`)",
+        )
+        database.execSQL(
+            "CREATE INDEX `index_media_items_thumbnail_remote_file_id` " +
+                "ON `media_items` (`thumbnail_remote_file_id`)",
+        )
+    }
+}

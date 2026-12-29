@@ -17,6 +17,10 @@ interface MediaDao {
     @Query("SELECT * FROM media_items WHERE id = :id")
     fun observeItem(id: String): Flow<MediaItemEntity?>
 
+    /** Lightweight dates and stable IDs let the timeline address unloaded Paging placeholders. */
+    @Query("SELECT id, message_id, taken_at FROM media_items ORDER BY taken_at DESC, message_id DESC")
+    fun observeTimelineMetadata(): Flow<List<TimelineMetadataEntity>>
+
     @Query("SELECT * FROM media_items WHERE chat_id = :chatId")
     suspend fun itemsForChat(chatId: Long): List<MediaItemEntity>
 
@@ -28,6 +32,12 @@ interface MediaDao {
 
     @Query("SELECT * FROM media_items WHERE remote_file_id = :remoteId LIMIT 1")
     suspend fun itemByRemoteFileId(remoteId: String): MediaItemEntity?
+
+    @Query("SELECT * FROM media_items WHERE thumbnail_file_id = :fileId LIMIT 1")
+    suspend fun itemByThumbnailFileId(fileId: Int): MediaItemEntity?
+
+    @Query("SELECT * FROM media_items WHERE thumbnail_remote_file_id = :remoteId LIMIT 1")
+    suspend fun itemByThumbnailRemoteFileId(remoteId: String): MediaItemEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun replaceAll(items: List<MediaItemEntity>)
@@ -83,6 +93,37 @@ interface MediaDao {
 
     @Query("UPDATE media_items SET download_state = :state WHERE tdlib_file_id = :fileId")
     suspend fun markDownloadFailed(fileId: Int, state: DownloadState)
+
+    @Query(
+        "UPDATE media_items SET thumbnail_path = :path, thumbnail_download_state = :state, " +
+            "thumbnail_width = CASE WHEN :width > 0 THEN :width ELSE thumbnail_width END, " +
+            "thumbnail_height = CASE WHEN :height > 0 THEN :height ELSE thumbnail_height END " +
+            "WHERE thumbnail_file_id = :fileId",
+    )
+    suspend fun updateThumbnailDownload(
+        fileId: Int,
+        path: String?,
+        state: DownloadState,
+        width: Int,
+        height: Int,
+    )
+
+    @Query(
+        "UPDATE media_items SET thumbnail_path = :path, thumbnail_download_state = :state, " +
+            "thumbnail_width = CASE WHEN :width > 0 THEN :width ELSE thumbnail_width END, " +
+            "thumbnail_height = CASE WHEN :height > 0 THEN :height ELSE thumbnail_height END " +
+            "WHERE thumbnail_remote_file_id = :remoteId",
+    )
+    suspend fun updateThumbnailDownloadByRemoteId(
+        remoteId: String,
+        path: String?,
+        state: DownloadState,
+        width: Int,
+        height: Int,
+    )
+
+    @Query("UPDATE media_items SET thumbnail_download_state = :state WHERE thumbnail_file_id = :fileId")
+    suspend fun markThumbnailDownloadFailed(fileId: Int, state: DownloadState)
 
     @Query("SELECT * FROM channel_sync_state WHERE filter = :filter")
     suspend fun syncState(filter: String): ChannelSyncStateEntity?

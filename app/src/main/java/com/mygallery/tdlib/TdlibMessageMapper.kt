@@ -6,8 +6,9 @@ import com.mygallery.data.local.MediaItemEntity
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import kotlin.math.abs
 
-/** Maps the pinned TDLib JSON objects without depending on generated TdApi classes. */
+/** Maps the pinned TDLib v1.8.72 JSON objects without generated TdApi classes. */
 internal object TdlibMessageMapper {
     fun toMediaItem(message: JSONObject, expectedChatId: Long? = null): MediaItemEntity? {
         val chatId = message.optLong("chat_id", 0L)
@@ -32,6 +33,15 @@ internal object TdlibMessageMapper {
         val size = file.optLong("size", 0L).takeIf { it > 0L }
             ?: file.optLong("expected_size", 0L)
         val caption = content.optJSONObject("caption")?.optString("text", "").orEmpty()
+        val thumbnail = media.thumbnail
+        val thumbnailFile = thumbnail?.file
+        val thumbnailLocal = thumbnailFile?.optJSONObject("local")
+        val thumbnailCompleted = thumbnailLocal?.optBoolean("is_downloading_completed", false) == true
+        val thumbnailActive = thumbnailLocal?.optBoolean("is_downloading_active", false) == true
+        val thumbnailDownloadedPath = thumbnailLocal?.optString("path", "")?.takeIf {
+            it.isNotEmpty() && thumbnailCompleted
+        }
+        val mini = media.minithumbnail
 
         return MediaItemEntity(
             id = "$chatId:$messageId",
@@ -54,31 +64,60 @@ internal object TdlibMessageMapper {
             caption = caption,
             albumId = message.optLong("media_album_id", 0L),
             editDate = message.optLong("edit_date", 0L) * 1_000L,
+            minithumbnail = mini?.optString("data", "").orEmpty(),
+            minithumbnailWidth = mini?.optInt("width", 0) ?: 0,
+            minithumbnailHeight = mini?.optInt("height", 0) ?: 0,
+            thumbnailPath = thumbnailDownloadedPath,
+            thumbnailRemoteFileId = thumbnailFile?.optJSONObject("remote")
+                ?.optString("unique_id", "").orEmpty(),
+            thumbnailFileId = thumbnailFile?.optInt("id", 0) ?: 0,
+            thumbnailWidth = thumbnail?.width ?: 0,
+            thumbnailHeight = thumbnail?.height ?: 0,
+            thumbnailDownloadState = when {
+                thumbnailDownloadedPath != null -> DownloadState.DOWNLOADED
+                thumbnailActive -> DownloadState.DOWNLOADING
+                else -> DownloadState.NOT_DOWNLOADED
+            },
         )
     }
 
     private fun photoMedia(photo: JSONObject?): Media? {
-        val sizes = photo?.optJSONArray("sizes") ?: return null
-        var selected: JSONObject? = null
-        var selectedArea = -1L
-        var selectedSize = -1L
-        for (index in 0 until sizes.length()) {
-            val candidate = sizes.optJSONObject(index) ?: continue
-            val file = candidate.optJSONObject("photo") ?: continue
-            val area = candidate.optInt("width", 0).toLong() * candidate.optInt("height", 0).toLong()
-            val size = file.optLong("size", 0L)
-            if (area > selectedArea || area == selectedArea && size > selectedSize) {
-                selected = candidate
-                selectedArea = area
-                selectedSize = size
+        photo ?: return null
+        val sizes = photo.optJSONArray("sizes") ?: return null
+        val candidates = buildList<PhotoSize> {
+            for (index in 0 until sizes.length()) {
+                val candidate = sizes.optJSONObject(index) ?: continue
+                val file = candidate.optJSONObject("photo") ?: continue
+                add(
+                    PhotoSize(
+                        file = file,
+                        width = candidate.optInt("width", 0),
+                        height = candidate.optInt("height", 0),
+                    ),
+                )
             }
         }
-        val size = selected ?: return null
+        if (candidates.isEmpty()) return null
+        val full = candidates.maxWithOrNull(
+            compareBy<PhotoSize> { it.width.toLong() * it.height.toLong() }
+                .thenBy { it.file.optLong("size", 0L) },
+        ) ?: return null
+        // Photos have no thumbnail object in v1.8.72. Use a modest photoSize for the grid,
+        // falling back to the only/full file when Telegram supplied just one variant.
+        val thumbnail = if (candidates.size > 1) {
+            candidates.filter { it !== full }.minByOrNull {
+                abs(it.width.toLong() * it.height.toLong() - 320L * 320L)
+            } ?: full
+        } else {
+            full
+        }
         return Media(
-            file = size.optJSONObject("photo") ?: return null,
-            width = size.optInt("width", 0),
-            height = size.optInt("height", 0),
+            file = full.file,
+            width = full.width,
+            height = full.height,
             mimeType = "image/jpeg",
+            minithumbnail = photo.optJSONObject("minithumbnail"),
+            thumbnail = thumbnail.toThumbnail(),
         )
     }
 
@@ -87,6 +126,7 @@ internal object TdlibMessageMapper {
         val mimeType = document.optString("mime_type", "").lowercase(Locale.ROOT)
         if (!mimeType.startsWith("image/")) return null
         val thumbnail = document.optJSONObject("thumbnail")
+        val thumbnailFile = thumbnail?.optJSONObject("file")
         return Media(
             file = document.optJSONObject("document") ?: return null,
             // Document has no full-size dimension fields in v1.8.72. Thumbnail dimensions
@@ -94,14 +134,38 @@ internal object TdlibMessageMapper {
             width = thumbnail?.optInt("width", 0) ?: 0,
             height = thumbnail?.optInt("height", 0) ?: 0,
             mimeType = mimeType,
+            minithumbnail = document.optJSONObject("minithumbnail"),
+            thumbnail = thumbnailFile?.let { file ->
+                ThumbnailSource(
+                    file = file,
+                    width = thumbnail?.optInt("width", 0) ?: 0,
+                    height = thumbnail?.optInt("height", 0) ?: 0,
+                )
+            },
         )
     }
+
+    private data class PhotoSize(
+        val file: JSONObject,
+        val width: Int,
+        val height: Int,
+    ) {
+        fun toThumbnail() = ThumbnailSource(file, width, height)
+    }
+
+    private data class ThumbnailSource(
+        val file: JSONObject,
+        val width: Int,
+        val height: Int,
+    )
 
     private data class Media(
         val file: JSONObject,
         val width: Int,
         val height: Int,
         val mimeType: String,
+        val minithumbnail: JSONObject? = null,
+        val thumbnail: ThumbnailSource? = null,
     )
 }
 

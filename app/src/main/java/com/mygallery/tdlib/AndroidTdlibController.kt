@@ -11,8 +11,12 @@ import com.mygallery.core.tdlib.resolveHistoryCursor
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.TdlibState
 import com.mygallery.core.tdlib.TdlibStatus
+import com.mygallery.core.tdlib.VisibleMediaDownload
+import com.mygallery.core.tdlib.fullDownloadPriority
+import com.mygallery.core.tdlib.offscreenFileIds
+import com.mygallery.core.tdlib.thumbnailDownloadPriority
+import com.mygallery.core.tdlib.visibleFileIds as visibleDownloadFileIds
 import com.mygallery.data.local.MediaDao
-import com.mygallery.data.local.MediaItemEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -80,6 +84,11 @@ class AndroidTdlibController @Inject constructor(
     private val downloadWorkersStarted = AtomicBoolean(false)
     private val downloadQueue = Channel<DownloadRequest>(Channel.UNLIMITED)
     private val downloadRequested = ConcurrentHashMap<Int, Boolean>()
+    private val activeDownloadRequests = ConcurrentHashMap<Int, Long>()
+    private val downloadRequestIds = AtomicLong(0L)
+    private val visibleFileIds = ConcurrentHashMap<Int, Boolean>()
+    private val downloadKinds = ConcurrentHashMap<Int, DownloadKind>()
+    private val failedDownloads = ConcurrentHashMap<Int, Boolean>()
 
     override fun start() {
         if (closeRequested.get() || logoutInProgress.get()) return
@@ -122,7 +131,6 @@ class AndroidTdlibController @Inject constructor(
             clientId = id
             channelId = null
             receiveJob = scope.launch { receiveLoop(id) }
-            ensureDownloadWorkers()
             sendFireAndForget(
                 id,
                 JSONObject()
@@ -225,10 +233,14 @@ class AndroidTdlibController @Inject constructor(
             "authorizationStateReady" -> {
                 if (readyHandledForClient != id) {
                     readyHandledForClient = id
+                    ensureDownloadWorkers()
                     syncChannel()
                 }
             }
-            "authorizationStateLoggingOut" -> syncJob?.cancel()
+            "authorizationStateLoggingOut" -> {
+                resetDownloadWorkers()
+                syncJob?.cancel()
+            }
             "authorizationStateClosed" -> {
                 clientId = null
                 channelId = null
@@ -277,16 +289,25 @@ class AndroidTdlibController @Inject constructor(
         sendFireAndForget(id, request)
     }
 
-    private fun sendFireAndForget(id: Int, body: JSONObject) {
+    private fun sendFireAndForget(
+        id: Int,
+        body: JSONObject,
+        reportErrors: Boolean = true,
+        allowFloodWait: Boolean = true,
+    ) {
         scope.launch {
             try {
-                request(id, body)
+                request(id, body, allowFloodWait = allowFloodWait)
             } catch (error: CancellationException) {
                 // The client was closed or the request was superseded.
             } catch (error: Exception) {
-                fail("TDLib request failed: ${error.message ?: error.javaClass.simpleName}")
+                if (reportErrors) {
+                    fail("TDLib request failed: ${error.message ?: error.javaClass.simpleName}")
+                }
             } catch (error: LinkageError) {
-                fail("TDLib native request failed: ${error.message ?: "linkage error"}")
+                if (reportErrors) {
+                    fail("TDLib native request failed: ${error.message ?: "linkage error"}")
+                }
             }
         }
     }
@@ -570,7 +591,8 @@ class AndroidTdlibController @Inject constructor(
             nextCursor = if (persistCursor) storedCursor else null,
             complete = complete,
         )
-        items.forEach(::enqueueDownload)
+        // Indexing is deliberately separate from downloading. The visible grid supplies
+        // the download window so thousands of history pages do not saturate TDLib.
         val total = response.optInt("total_count", -1).takeIf { it >= 0 }
         mutableSyncState.value = mutableSyncState.value.copy(
             status = ChannelSyncStatus.SYNCING,
@@ -657,68 +679,145 @@ class AndroidTdlibController @Inject constructor(
         if (messageId == 0L) return
         val item = TdlibMessageMapper.toMediaItem(message, expectedChatId = chatId)
         mediaDao.saveLiveMessage(chatId, messageId, item)
-        item?.let(::enqueueDownload)
     }
 
-    private fun enqueueDownload(item: MediaItemEntity) {
+    override fun setVisibleItems(items: List<VisibleMediaDownload>) {
         if (closeRequested.get() || logoutInProgress.get()) return
-        val fileId = item.tdlibFileId
-        if (fileId <= 0) return
-        if (item.localPath != null && File(item.localPath).isFile) return
+        val nextItems = items.associateBy { it.mediaId }
+        val previousIds = visibleFileIds.keys.toSet()
+        val nextIds = visibleDownloadFileIds(nextItems.values.toList())
+
+        visibleFileIds.clear()
+        nextIds.forEach { visibleFileIds[it] = true }
+
+        offscreenFileIds(previousIds, nextItems.values.toList()).forEach { fileId ->
+            activeDownloadRequests.remove(fileId)
+            downloadRequested.remove(fileId)
+            downloadKinds.remove(fileId)
+            failedDownloads.remove(fileId)
+            cancelDownload(fileId)
+        }
+        nextItems.values.forEachIndexed { index, item ->
+            val fullReady = item.fullPath != null && File(item.fullPath).isFile
+            val thumbnailReady = item.thumbnailPath != null && File(item.thumbnailPath).isFile ||
+                fullReady && item.fullFileId == item.thumbnailFileId
+            val thumbnailPriority = thumbnailDownloadPriority(index)
+            val fullPriority = fullDownloadPriority(index)
+            if (!thumbnailReady && item.thumbnailFileId > 0) {
+                enqueueDownload(item.thumbnailFileId, DownloadKind.THUMBNAIL, thumbnailPriority)
+            }
+            if (!fullReady && item.fullFileId > 0 && item.fullFileId != item.thumbnailFileId) {
+                enqueueDownload(item.fullFileId, DownloadKind.FULL, fullPriority)
+            } else if (!fullReady && item.fullFileId > 0) {
+                // A photo with only one size uses the same file for both stages.
+                enqueueDownload(item.fullFileId, DownloadKind.FULL, fullPriority)
+            }
+        }
+    }
+
+    private fun enqueueDownload(fileId: Int, kind: DownloadKind, priority: Int) {
+        if (closeRequested.get() || logoutInProgress.get() || fileId <= 0) return
+        if (!visibleFileIds.containsKey(fileId) || failedDownloads.containsKey(fileId)) return
+        downloadKinds[fileId] = kind
         if (downloadRequested.putIfAbsent(fileId, true) != null) return
-        if (downloadQueue.trySend(DownloadRequest(fileId)).isFailure) {
+        val requestId = downloadRequestIds.incrementAndGet()
+        activeDownloadRequests[fileId] = requestId
+        if (downloadQueue.trySend(DownloadRequest(fileId, kind, priority, requestId)).isFailure) {
+            activeDownloadRequests.remove(fileId, requestId)
             downloadRequested.remove(fileId)
         }
+    }
+
+    private fun clearDownloadRequest(fileId: Int, requestId: Long) {
+        if (activeDownloadRequests.remove(fileId, requestId)) {
+            downloadRequested.remove(fileId)
+        }
+    }
+
+    private fun cancelDownload(fileId: Int) {
+        val id = clientId ?: return
+        // v1.8.72: false also stops requests already sent to the server; true would only
+        // cancel work that has not started yet.
+        sendFireAndForget(
+            id,
+            JSONObject()
+                .put("@type", "cancelDownloadFile")
+                .put("file_id", fileId)
+                .put("only_if_pending", false),
+            reportErrors = false,
+            allowFloodWait = false,
+        )
     }
 
     private fun resetDownloadWorkers() {
         downloadWorkersJob?.cancel()
         downloadWorkersJob = null
         downloadWorkersStarted.set(false)
+        activeDownloadRequests.clear()
         downloadRequested.clear()
+        downloadKinds.clear()
+        failedDownloads.clear()
+        visibleFileIds.clear()
         while (downloadQueue.tryReceive().isSuccess) {
             // Discard work belonging to the closed TDLib session.
         }
     }
 
     private fun ensureDownloadWorkers() {
+        // Called only after authorizationStateReady; visible items may queue earlier safely.
         if (!downloadWorkersStarted.compareAndSet(false, true)) return
         downloadWorkersJob = scope.launch {
             repeat(3) {
                 launch {
                     for (download in downloadQueue) {
+                        val requestId = download.requestId
+                        // A stale queue entry must not clear or fail a newer request for the same file.
+                        if (activeDownloadRequests[download.fileId] != requestId) continue
                         val id = clientId
-                        if (id == null) {
-                            downloadRequested.remove(download.fileId)
+                        if (id == null || !visibleFileIds.containsKey(download.fileId) ||
+                            downloadRequested[download.fileId] != true
+                        ) {
+                            clearDownloadRequest(download.fileId, requestId)
                             continue
                         }
                         try {
-                            // Synchronous download keeps each worker bounded and makes completion
-                            // deterministic; updateFile still handles completion from other sources.
+                            // A bounded synchronous worker makes completion deterministic. The
+                            // visibility and generation checks drop stale work after a fast fling.
                             val file = request(
                                 id,
                                 JSONObject()
                                     .put("@type", "downloadFile")
                                     .put("file_id", download.fileId)
-                                    .put("priority", 1)
+                                    .put("priority", download.priority)
                                     .put("offset", 0L)
                                     .put("limit", 0L)
                                     .put("synchronous", true),
                             )
                             applyFile(file, id)
-                            // A synchronous response can still be incomplete. Allow a later
-                            // updateFile or sync pass to retry instead of suppressing it forever.
-                            downloadRequested.remove(download.fileId)
+                            clearDownloadRequest(download.fileId, requestId)
                         } catch (error: CancellationException) {
-                            downloadRequested.remove(download.fileId)
+                            clearDownloadRequest(download.fileId, requestId)
                             if (!currentCoroutineContext().isActive) return@launch
                         } catch (error: Exception) {
-                            downloadRequested.remove(download.fileId)
-                            if (clientId == id && !logoutInProgress.get() && !closeRequested.get()) {
-                                mediaDao.markDownloadFailed(download.fileId, DownloadState.FAILED)
+                            val stillCurrent = activeDownloadRequests[download.fileId] == requestId
+                            clearDownloadRequest(download.fileId, requestId)
+                            if (stillCurrent && visibleFileIds.containsKey(download.fileId) &&
+                                clientId == id && !logoutInProgress.get() && !closeRequested.get()
+                            ) {
+                                failedDownloads[download.fileId] = true
+                                when (downloadKinds[download.fileId] ?: download.kind) {
+                                    DownloadKind.THUMBNAIL -> mediaDao.markThumbnailDownloadFailed(
+                                        download.fileId,
+                                        DownloadState.FAILED,
+                                    )
+                                    DownloadKind.FULL -> mediaDao.markDownloadFailed(
+                                        download.fileId,
+                                        DownloadState.FAILED,
+                                    )
+                                }
                             }
                         } catch (error: LinkageError) {
-                            downloadRequested.remove(download.fileId)
+                            clearDownloadRequest(download.fileId, requestId)
                         }
                     }
                 }
@@ -740,37 +839,107 @@ class AndroidTdlibController @Inject constructor(
         if (clientId != expectedClientId || closeRequested.get() || logoutInProgress.get()) return
         val fileId = file.optInt("id", 0)
         val remoteId = file.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
-        val item = when {
-            fileId != 0 -> mediaDao.itemByFileId(fileId)
-            remoteId.isNotEmpty() -> mediaDao.itemByRemoteFileId(remoteId)
-            else -> null
-        } ?: return
+        val fullItem = if (fileId != 0) {
+            mediaDao.itemByFileId(fileId)
+        } else {
+            null
+        } ?: if (remoteId.isNotEmpty()) {
+            mediaDao.itemByRemoteFileId(remoteId)
+        } else {
+            null
+        }
+        val thumbnailItem = if (fileId != 0) {
+            mediaDao.itemByThumbnailFileId(fileId)
+        } else {
+            null
+        } ?: if (remoteId.isNotEmpty()) {
+            mediaDao.itemByThumbnailRemoteFileId(remoteId)
+        } else {
+            null
+        }
+        if (fullItem == null && thumbnailItem == null) return
+        val fullNativeMatch = fullItem?.let { fileId != 0 && it.tdlibFileId == fileId } == true
+        val thumbnailNativeMatch = thumbnailItem?.let {
+            fileId != 0 && it.thumbnailFileId == fileId
+        } == true
         val local = file.optJSONObject("local") ?: return
         val path = local.optString("path", "").takeIf { it.isNotEmpty() }
         val completed = local.optBoolean("is_downloading_completed", false)
         val active = local.optBoolean("is_downloading_active", false)
-        when {
-            completed && path != null -> {
-                val dimensions = readDimensions(path, item.mimeType)
-                if (fileId != 0) {
-                    mediaDao.updateDownload(
-                        fileId, path, DownloadState.DOWNLOADED, dimensions.first, dimensions.second,
-                    )
-                } else {
-                    mediaDao.updateDownloadByRemoteId(
-                        remoteId, path, DownloadState.DOWNLOADED, dimensions.first, dimensions.second,
-                    )
+
+        fullItem?.let { item ->
+            when {
+                completed && path != null -> {
+                    val dimensions = readDimensions(path, item.mimeType)
+                    if (fullNativeMatch) {
+                        mediaDao.updateDownload(
+                            fileId, path, DownloadState.DOWNLOADED,
+                            dimensions.first, dimensions.second,
+                        )
+                    } else {
+                        mediaDao.updateDownloadByRemoteId(
+                            remoteId, path, DownloadState.DOWNLOADED,
+                            dimensions.first, dimensions.second,
+                        )
+                    }
                 }
-                downloadRequested.remove(fileId)
+                active -> {
+                    val currentPath = path ?: item.localPath
+                    if (fullNativeMatch) {
+                        mediaDao.updateDownload(
+                            fileId, currentPath, DownloadState.DOWNLOADING, 0, 0,
+                        )
+                    } else if (remoteId.isNotEmpty()) {
+                        mediaDao.updateDownloadByRemoteId(
+                            remoteId, currentPath, DownloadState.DOWNLOADING, 0, 0,
+                        )
+                    }
+                }
             }
-            active -> {
-                val currentPath = path ?: item.localPath
-                if (fileId != 0) {
-                    mediaDao.updateDownload(fileId, currentPath, DownloadState.DOWNLOADING, 0, 0)
-                } else if (remoteId.isNotEmpty()) {
-                    mediaDao.updateDownloadByRemoteId(
-                        remoteId, currentPath, DownloadState.DOWNLOADING, 0, 0,
-                    )
+        }
+        thumbnailItem?.let { item ->
+            when {
+                completed && path != null -> {
+                    val dimensions = readDimensions(path, item.mimeType)
+                    if (thumbnailNativeMatch) {
+                        mediaDao.updateThumbnailDownload(
+                            fileId, path, DownloadState.DOWNLOADED,
+                            dimensions.first, dimensions.second,
+                        )
+                    } else {
+                        mediaDao.updateThumbnailDownloadByRemoteId(
+                            remoteId, path, DownloadState.DOWNLOADED,
+                            dimensions.first, dimensions.second,
+                        )
+                    }
+                }
+                active -> {
+                    val currentPath = path ?: item.thumbnailPath
+                    if (thumbnailNativeMatch) {
+                        mediaDao.updateThumbnailDownload(
+                            fileId, currentPath, DownloadState.DOWNLOADING, 0, 0,
+                        )
+                    } else if (remoteId.isNotEmpty()) {
+                        mediaDao.updateThumbnailDownloadByRemoteId(
+                            remoteId, currentPath, DownloadState.DOWNLOADING, 0, 0,
+                        )
+                    }
+                }
+            }
+        }
+        if (completed) {
+            downloadRequested.remove(fileId)
+            failedDownloads.remove(fileId)
+            fullItem?.let { item ->
+                if (item.tdlibFileId != 0) {
+                    downloadRequested.remove(item.tdlibFileId)
+                    failedDownloads.remove(item.tdlibFileId)
+                }
+            }
+            thumbnailItem?.let { item ->
+                if (item.thumbnailFileId != 0) {
+                    downloadRequested.remove(item.thumbnailFileId)
+                    failedDownloads.remove(item.thumbnailFileId)
                 }
             }
         }
@@ -869,7 +1038,18 @@ class AndroidTdlibController @Inject constructor(
         else -> message ?: javaClass.simpleName
     }
 
-    private data class DownloadRequest(val fileId: Int)
+    private enum class DownloadKind {
+        FULL,
+        THUMBNAIL,
+    }
+
+    private data class DownloadRequest(
+        val fileId: Int,
+        val kind: DownloadKind,
+        val priority: Int,
+        val requestId: Long,
+    )
+
     private data class HistoryPage(
         val nextFromMessageId: Long,
         val messageCount: Int,
