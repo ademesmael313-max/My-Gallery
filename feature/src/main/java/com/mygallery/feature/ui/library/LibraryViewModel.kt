@@ -34,6 +34,7 @@ import com.mygallery.core.domain.monthlyMemoryItems
 import com.mygallery.core.domain.onThisDayItems
 import com.mygallery.core.domain.parsePeopleQuery
 import com.mygallery.core.domain.suggestedSearches as buildSuggestedSearches
+import com.mygallery.core.error.UserErrorMessage
 import com.mygallery.core.tdlib.SavedMessagesArchive
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.VisibleMediaDownload
@@ -295,7 +296,7 @@ class LibraryViewModel @Inject constructor(
                 backupController.enqueue(sources)
                 mutableState.update { it.copy(message = "Queued ${sources.size} photo(s) for backup.") }
             } catch (error: Exception) {
-                mutableState.update { it.copy(message = error.message ?: "Backup could not be started.") }
+                mutableState.update { it.copy(message = UserErrorMessage.from(error, "Backup could not be started.")) }
             } finally {
                 mutableState.update { it.copy(busy = false) }
             }
@@ -396,7 +397,7 @@ class LibraryViewModel @Inject constructor(
                     searchFilter = normalized.filter,
                     searchResults = emptyList(),
                     selectedIds = emptySet(),
-                    message = error.message ?: "Search could not be completed.",
+                    message = UserErrorMessage.from(error, "Search could not be completed."),
                 )
             }
             return
@@ -446,7 +447,7 @@ class LibraryViewModel @Inject constructor(
             } catch (error: Exception) {
                 if (searchGeneration == generation) {
                     mutableState.update {
-                        it.copy(message = error.message ?: "Search could not be completed.")
+                        it.copy(message = UserErrorMessage.from(error, "Search could not be completed."))
                     }
                 }
             }
@@ -634,7 +635,7 @@ class LibraryViewModel @Inject constructor(
                 }
             } catch (error: Exception) {
                 mutableState.update {
-                    it.copy(message = error.message ?: "The edit could not be saved.")
+                    it.copy(message = UserErrorMessage.from(error, "The edit could not be saved."))
                 }
             } finally {
                 mutableState.update { it.copy(busy = false) }
@@ -677,7 +678,7 @@ class LibraryViewModel @Inject constructor(
                 repository.deletePermanently(item)
             } catch (error: Exception) {
                 // Keep the trash row when remote deletion fails, so recovery is not lost.
-                mutableState.update { it.copy(message = error.message ?: "Channel deletion failed.") }
+                mutableState.update { it.copy(message = UserErrorMessage.from(error, "Channel deletion failed.")) }
             }
         }
         mutableState.update { it.copy(selectedIds = emptySet()) }
@@ -824,7 +825,7 @@ class LibraryViewModel @Inject constructor(
                     )
                 }
             } catch (error: Exception) {
-                mutableState.update { it.copy(message = error.message ?: "Storage insights are unavailable.") }
+                mutableState.update { it.copy(message = UserErrorMessage.from(error, "Storage insights are unavailable.")) }
             }
         }
     }
@@ -870,7 +871,7 @@ class LibraryViewModel @Inject constructor(
             try {
                 block()
             } catch (error: Exception) {
-                mutableState.update { it.copy(message = error.message ?: "The action could not be completed.") }
+                mutableState.update { it.copy(message = UserErrorMessage.from(error, "The action could not be completed.")) }
             } finally {
                 mutableState.update { it.copy(busy = false) }
             }

@@ -19,6 +19,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.mygallery.core.domain.SMART_INDEX_MAX_ATTEMPTS
 import com.mygallery.core.domain.smartIndexRetryDelay
 import com.mygallery.core.domain.shouldAttemptSmartIndex
+import com.mygallery.core.error.UserErrorMessage
 import com.mygallery.data.local.MediaDao
 import com.mygallery.data.local.MediaItemEntity
 import dagger.assisted.Assisted
@@ -141,7 +142,12 @@ class SmartIndexer @Inject constructor(
                 // Leave INDEXING durable so the next worker resumes this exact item.
                 throw error
             } catch (error: Exception) {
-                fail(item, attempts, attemptedAt, error.message ?: "ML indexing failed.")
+                fail(
+                    item,
+                    attempts,
+                    attemptedAt,
+                    UserErrorMessage.from(error, "ML indexing failed."),
+                )
             }
         }
         return processed

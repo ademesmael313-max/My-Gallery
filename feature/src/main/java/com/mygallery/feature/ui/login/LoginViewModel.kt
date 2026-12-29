@@ -2,6 +2,7 @@ package com.mygallery.feature.ui.login
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mygallery.core.error.UserErrorMessage
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.TdlibState
 import com.mygallery.core.tdlib.TdlibStatus
@@ -50,7 +51,9 @@ class LoginViewModel @Inject constructor(
                     tdlib = state,
                     step = step,
                     errorMessage = if (state.status == TdlibStatus.ERROR) {
-                        state.message ?: current.errorMessage
+                        state.message?.let {
+                            UserErrorMessage.fromMessage(it, "Cloud request failed.")
+                        } ?: current.errorMessage
                     } else {
                         current.errorMessage
                     },
@@ -105,7 +108,7 @@ class LoginViewModel @Inject constructor(
                 throw error
             } catch (error: Exception) {
                 mutableUiState.value = mutableUiState.value.copy(
-                    errorMessage = error.message ?: "Telegram request failed.",
+                    errorMessage = UserErrorMessage.from(error, "Cloud request failed."),
                 )
             } finally {
                 mutableUiState.value = mutableUiState.value.copy(isSubmitting = false)

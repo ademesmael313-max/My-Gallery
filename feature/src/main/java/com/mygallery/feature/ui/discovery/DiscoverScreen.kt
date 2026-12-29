@@ -239,7 +239,6 @@ fun DiscoverScreen(
                                             viewerSequence = colorState.results.map { it.id }
                                             viewerId = item.id
                                         },
-                                    contentDescription = stringResource(R.string.photo_thumbnail),
                                     showCloudStatus = true,
                                 )
                             }

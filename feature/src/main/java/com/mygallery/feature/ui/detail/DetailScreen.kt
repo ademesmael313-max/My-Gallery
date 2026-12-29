@@ -342,7 +342,7 @@ fun DetailScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Edit,
-                                        contentDescription = "Edit a new copy",
+                                        contentDescription = stringResource(R.string.edit_photo_copy),
                                         tint = Color.White,
                                     )
                                 }

@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.MyGallery" parent="android:Theme.Material.Light.NoActionBar">
+    <style name="Theme.MyGallery.Base" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowBackground">@android:color/white</item>
         <item name="android:colorAccent">@color/launcher_background</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <style name="Theme.MyGallery" parent="Theme.MyGallery.Base">
+        <!-- API 26–30 fallback; API 31+ uses the platform splash attributes below. -->
+        <item name="android:windowBackground">@drawable/splash_screen</item>
     </style>
 </resources>

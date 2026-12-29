@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "My-Gallery"
-include(":app", ":core", ":data", ":feature")
+include(":app", ":core", ":data", ":feature", ":baselineprofile", ":benchmark")

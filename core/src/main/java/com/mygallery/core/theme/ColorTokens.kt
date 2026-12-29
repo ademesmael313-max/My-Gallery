@@ -7,8 +7,8 @@ import androidx.compose.ui.graphics.Color
 
 /** Named palette values shared by all three themes. */
 object ColorTokens {
-    val TelegramBlue = Color(0xFF2AABEE)
-    val TelegramBlueDark = Color(0xFF54B9F2)
+    val GalleryPrimary = Color(0xFF00646B)
+    val GalleryPrimaryDark = Color(0xFF80D4D0)
     val LightSurface = Color(0xFFFFFBFE)
     val LightOnSurface = Color(0xFF1C1B1F)
     val LightSurfaceVariant = Color(0xFFE7E0EC)
@@ -23,10 +23,10 @@ object ColorTokens {
 }
 
 val LightColorScheme: ColorScheme = lightColorScheme(
-    primary = ColorTokens.TelegramBlue,
+    primary = ColorTokens.GalleryPrimary,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFD1EFFF),
-    onPrimaryContainer = Color(0xFF001D2C),
+    primaryContainer = Color(0xFFA6F4F1),
+    onPrimaryContainer = Color(0xFF002022),
     secondary = Color(0xFF505F71),
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFD2E5F5),
@@ -41,7 +41,7 @@ val LightColorScheme: ColorScheme = lightColorScheme(
     onSurface = ColorTokens.LightOnSurface,
     surfaceVariant = ColorTokens.LightSurfaceVariant,
     onSurfaceVariant = ColorTokens.LightOnSurfaceVariant,
-    surfaceTint = ColorTokens.TelegramBlue,
+    surfaceTint = ColorTokens.GalleryPrimary,
     inverseSurface = ColorTokens.DarkSurface,
     inverseOnSurface = Color(0xFFF4EFF4),
     error = Color(0xFFB3261E),
@@ -54,10 +54,10 @@ val LightColorScheme: ColorScheme = lightColorScheme(
 )
 
 val DarkColorScheme: ColorScheme = darkColorScheme(
-    primary = ColorTokens.TelegramBlueDark,
-    onPrimary = Color(0xFF003548),
-    primaryContainer = Color(0xFF00516B),
-    onPrimaryContainer = Color(0xFFD1EFFF),
+    primary = ColorTokens.GalleryPrimaryDark,
+    onPrimary = Color(0xFF003735),
+    primaryContainer = Color(0xFF00595B),
+    onPrimaryContainer = Color(0xFFA6F4F1),
     secondary = Color(0xFFB6CCDD),
     onSecondary = Color(0xFF233442),
     secondaryContainer = Color(0xFF394B58),
@@ -72,7 +72,7 @@ val DarkColorScheme: ColorScheme = darkColorScheme(
     onSurface = ColorTokens.DarkOnSurface,
     surfaceVariant = ColorTokens.DarkSurfaceVariant,
     onSurfaceVariant = ColorTokens.DarkOnSurfaceVariant,
-    surfaceTint = ColorTokens.TelegramBlueDark,
+    surfaceTint = ColorTokens.GalleryPrimaryDark,
     inverseSurface = ColorTokens.LightSurface,
     inverseOnSurface = ColorTokens.LightOnSurface,
     error = Color(0xFFF2B8B5),
@@ -86,10 +86,10 @@ val DarkColorScheme: ColorScheme = darkColorScheme(
 
 /** AMOLED theme: large surfaces are exactly #000000, not merely a dark gray. */
 val PureBlackColorScheme: ColorScheme = darkColorScheme(
-    primary = ColorTokens.TelegramBlueDark,
-    onPrimary = Color(0xFF003548),
-    primaryContainer = Color(0xFF00516B),
-    onPrimaryContainer = Color(0xFFD1EFFF),
+    primary = ColorTokens.GalleryPrimaryDark,
+    onPrimary = Color(0xFF003735),
+    primaryContainer = Color(0xFF00595B),
+    onPrimaryContainer = Color(0xFFA6F4F1),
     secondary = Color(0xFFB6CCDD),
     onSecondary = Color.Black,
     secondaryContainer = Color(0xFF202020),
@@ -104,7 +104,7 @@ val PureBlackColorScheme: ColorScheme = darkColorScheme(
     onSurface = Color.White,
     surfaceVariant = ColorTokens.PureBlackSurfaceVariant,
     onSurfaceVariant = ColorTokens.PureBlackOnSurfaceVariant,
-    surfaceTint = ColorTokens.TelegramBlueDark,
+    surfaceTint = ColorTokens.GalleryPrimaryDark,
     inverseSurface = Color.White,
     inverseOnSurface = Color.Black,
     error = Color(0xFFF2B8B5),

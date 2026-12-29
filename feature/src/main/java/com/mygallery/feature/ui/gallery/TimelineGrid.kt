@@ -58,7 +58,9 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.LazyPagingItems
 import com.mygallery.core.domain.MediaItem
@@ -74,7 +76,6 @@ import com.mygallery.core.timeline.timelineModeForZoom
 import com.mygallery.core.timeline.timelineTileSizeDp
 import com.mygallery.core.timeline.toPlaceholderMedia
 import com.mygallery.core.timeline.toTimelineMetadata
-import com.mygallery.feature.R
 import com.mygallery.feature.ui.components.CloudStatusRing
 import com.mygallery.feature.ui.components.MediaImage
 import com.mygallery.feature.ui.detail.sharedBoundsMotionSpec
@@ -255,6 +256,8 @@ fun TimelineGrid(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .semantics { testTagsAsResourceId = true }
+                    .testTag("gallery_list")
                     .padding(end = 36.dp)
                     .pointerInput(Unit) {
                         awaitEachGesture {
@@ -488,7 +491,6 @@ private fun TimelineTileContent(
         MediaImage(
             item = tile.media,
             modifier = Modifier.fillMaxSize(),
-            contentDescription = stringResource(R.string.photo_thumbnail),
             showCloudStatus = true,
         )
         if (tile.count > 1) {

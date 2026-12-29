@@ -9,6 +9,8 @@ Phase 9 memory stories/non-destructive editing.
 Device acceptance remains pending; see [PHASE_1.md](PHASE_1.md), [PHASE_2.md](PHASE_2.md), [PHASE_3.md](PHASE_3.md),
 [PHASE_4.md](PHASE_4.md), [PHASE_5.md](PHASE_5.md), [PHASE_6.md](PHASE_6.md),
 [PHASE_7.md](PHASE_7.md), [PHASE_8.md](PHASE_8.md), and [PHASE_9.md](PHASE_9.md).
+Phase 12 security/privacy hardening and its remaining device gates are documented in
+[PHASE_12.md](PHASE_12.md).
 
 ## Modules
 

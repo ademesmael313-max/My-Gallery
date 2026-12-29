@@ -8,6 +8,7 @@ import com.mygallery.core.domain.Person
 import com.mygallery.core.domain.PersonFace
 import com.mygallery.core.domain.parsePeopleQuery
 import com.mygallery.core.domain.personNameMatches
+import com.mygallery.core.error.UserErrorMessage
 import com.mygallery.core.people.FaceIndexingController
 import com.mygallery.core.people.FaceModelController
 import com.mygallery.data.repository.PeopleRepository
@@ -192,7 +193,7 @@ class PeopleViewModel @Inject constructor(
             } catch (error: Exception) {
                 if (searchGeneration == generation) {
                     mutableState.update {
-                        it.copy(message = error.message ?: "People search could not be completed.")
+                        it.copy(message = UserErrorMessage.from(error, "People search could not be completed."))
                     }
                 }
             }
@@ -241,12 +242,14 @@ class PeopleViewModel @Inject constructor(
                         it.copy(message = "Verified model installed. Face grouping is ready when opted in.")
                     }
                 } else {
-                    mutableState.update { it.copy(message = error) }
+                    mutableState.update {
+                        it.copy(message = UserErrorMessage.fromMessage(error, "Model installation failed."))
+                    }
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                mutableState.update { it.copy(message = error.message ?: "Model installation failed.") }
+                mutableState.update { it.copy(message = UserErrorMessage.from(error, "Model installation failed.")) }
             } finally {
                 mutableState.update { it.copy(busy = false) }
             }
@@ -288,7 +291,7 @@ class PeopleViewModel @Inject constructor(
                 throw error
             } catch (error: Exception) {
                 mutableState.update {
-                    it.copy(message = error.message ?: "The People action could not be completed.")
+                    it.copy(message = UserErrorMessage.from(error, "The People action could not be completed."))
                 }
             } finally {
                 mutableState.update { it.copy(busy = false) }

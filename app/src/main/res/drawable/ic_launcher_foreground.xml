@@ -4,7 +4,11 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Original My Gallery mark: four separate tiles with generous adaptive-icon padding. -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M30,34h48c4.4,0 8,3.6 8,8v28c0,4.4 -3.6,8 -8,8H30c-4.4,0 -8,-3.6 -8,-8V42c0,-4.4 3.6,-8 8,-8zM36,42v28h36V42H36zM42,48h8v8h-8zM54,54l8,-8 8,8v12H54z" />
+        android:pathData="M30,30h18a4,4 0,0 1,4 4v18a4,4 0,0 1,-4 4H30a4,4 0,0 1,-4 -4V34a4,4 0,0 1,4 -4zM60,30h18a4,4 0,0 1,4 4v18a4,4 0,0 1,-4 4H60a4,4 0,0 1,-4 -4V34a4,4 0,0 1,4 -4zM30,60h18a4,4 0,0 1,4 4v18a4,4 0,0 1,-4 4H30a4,4 0,0 1,-4 -4V64a4,4 0,0 1,4 -4z" />
+    <path
+        android:fillColor="#FF80D4D0"
+        android:pathData="M60,60h18a4,4 0,0 1,4 4v18a4,4 0,0 1,-4 4H60a4,4 0,0 1,-4 -4V64a4,4 0,0 1,4 -4z" />
 </vector>

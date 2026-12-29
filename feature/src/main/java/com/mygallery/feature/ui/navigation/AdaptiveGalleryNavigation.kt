@@ -72,6 +72,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -209,13 +210,11 @@ fun AdaptiveGalleryNavigation(
                     .fillMaxHeight(),
                 bottomBar = {
                     if (!immersiveAmbient && (!useRail || selectionToolbarVisible)) {
-                        // Keep the slot size stable while AnimatedVisibility moves the pill.
-                        // Otherwise the list viewport grows and jumps on every downward scroll.
+                        // The slot grows with the system font scale instead of clipping labels.
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .navigationBarsPadding()
-                                .height(96.dp),
+                                .navigationBarsPadding(),
                         ) {
                             AnimatedVisibility(
                                 visible = navigationBarVisible || selectionToolbarVisible,
@@ -413,7 +412,7 @@ private fun TabNavigationContent(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .height(72.dp)
+            .height(72.dp * LocalConfiguration.current.fontScale.coerceAtLeast(1f))
             .padding(horizontal = 8.dp),
     ) {
         val itemWidth = maxWidth / GalleryTab.entries.size
@@ -431,7 +430,7 @@ private fun TabNavigationContent(
                 .offset {
                     IntOffset(
                         x = with(density) { indicatorX.roundToPx() },
-                        y = with(density) { 12.dp.roundToPx() },
+                        y = with(density) { ((maxHeight - 48.dp) / 2).roundToPx() },
                     )
                 }
                 .width(indicatorWidth)
@@ -491,8 +490,8 @@ private fun SelectionActionToolbar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(72.dp)
-            .padding(horizontal = 8.dp),
+            .height(72.dp * LocalConfiguration.current.fontScale.coerceAtLeast(1f))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

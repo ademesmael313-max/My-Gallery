@@ -7,6 +7,7 @@ import androidx.paging.PagingData
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.MediaKind
 import com.mygallery.core.domain.isTimeCapsuleHidden
+import com.mygallery.core.error.UserErrorMessage
 import com.mygallery.core.network.NetworkMonitor
 import com.mygallery.core.tdlib.ChannelSyncState
 import com.mygallery.core.tdlib.TdlibController
@@ -125,7 +126,7 @@ class GalleryViewModel @Inject constructor(
             try {
                 block()
             } catch (error: Exception) {
-                actionMessage.value = error.message ?: "The action could not be completed."
+                actionMessage.value = UserErrorMessage.from(error, "The action could not be completed.")
             } finally {
                 actionBusy.value = false
             }

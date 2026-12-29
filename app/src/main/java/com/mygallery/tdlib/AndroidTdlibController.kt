@@ -63,6 +63,7 @@ import javax.inject.Singleton
 class AndroidTdlibController @Inject constructor(
     @ApplicationContext private val context: Context,
     private val config: TdlibConfig,
+    private val databaseKeyStore: TdlibDatabaseKeyStore,
     private val mediaDao: MediaDao,
     private val peopleDao: PeopleDao,
     private val faceDataCipher: FaceDataCipher,
@@ -75,6 +76,7 @@ class AndroidTdlibController @Inject constructor(
     private val closeRequested = AtomicBoolean(false)
     private val logoutInProgress = AtomicBoolean(false)
     private val parametersSent = AtomicBoolean(false)
+    private val databaseEncryptionReady = AtomicBoolean(false)
     private val requestIds = AtomicLong(0L)
     private val pendingRequests = ConcurrentHashMap<String, PendingRequest>()
     private val mutableState = MutableStateFlow(TdlibState())
@@ -91,6 +93,15 @@ class AndroidTdlibController @Inject constructor(
 
     @Volatile
     private var readyHandledForClient: Int? = null
+
+    @Volatile
+    private var databaseKey: String? = null
+
+    @Volatile
+    private var useLegacyDatabaseKey = false
+
+    @Volatile
+    private var databaseDirectoryHasFiles = false
 
     private var receiveJob: Job? = null
     private var syncJob: Job? = null
@@ -110,6 +121,10 @@ class AndroidTdlibController @Inject constructor(
         if (!initializing.compareAndSet(false, true)) return
         started.set(true)
         parametersSent.set(false)
+        databaseEncryptionReady.set(false)
+        databaseKey = null
+        useLegacyDatabaseKey = false
+        databaseDirectoryHasFiles = false
         readyHandledForClient = null
         mutableState.value = TdlibState(status = TdlibStatus.STARTING)
         scope.launch {
@@ -141,6 +156,10 @@ class AndroidTdlibController @Inject constructor(
             // JsonClient also loads this library in its static initializer. Loading it here
             // lets us catch a missing/incompatible ABI before touching any native method.
             System.loadLibrary("tdjsonjava")
+            // TDLib defaults to verbose native logging. Install an empty log stream before
+            // creating a client so requests, response payloads, and photo metadata cannot leak.
+            TdlibLogging.disableNativeLogging()
+            prepareDatabaseKey()
             val id = JsonClient.createClientId()
             clientId = id
             channelId = null
@@ -151,13 +170,26 @@ class AndroidTdlibController @Inject constructor(
                     .put("@type", "getOption")
                     .put("name", "version"),
             )
-        } catch (error: UnsatisfiedLinkError) {
+        } catch (_: UnsatisfiedLinkError) {
             fail("TDLib native library is missing or incompatible with this device ABI.")
-        } catch (error: LinkageError) {
-            fail("TDLib native library could not be linked: ${error.message ?: "linkage error"}")
-        } catch (error: Exception) {
-            fail("TDLib could not start: ${error.message ?: error.javaClass.simpleName}")
+        } catch (_: LinkageError) {
+            fail("TDLib native library could not be linked.")
+        } catch (_: SecurityException) {
+            fail("Secure database storage is unavailable. Your existing data was not deleted.")
+        } catch (_: Exception) {
+            fail("TDLib could not start. Check the local configuration and try again.")
         }
+    }
+
+    private fun prepareDatabaseKey() {
+        val databaseDirectory = context.getDir("tdlib", Context.MODE_PRIVATE)
+        databaseDirectoryHasFiles = databaseKeyStore.databaseDirectoryHasFiles(databaseDirectory)
+        val hadStoredKey = databaseKeyStore.hasStoredKey()
+        databaseKey = databaseKeyStore.getOrCreateEncodedKey()
+        // A database created by an older version has no wrapped key. Open it once with the
+        // legacy empty key, then immediately re-key it. If that cannot be completed, stay locked.
+        useLegacyDatabaseKey = databaseDirectoryHasFiles && !hadStoredKey
+        databaseEncryptionReady.set(!useLegacyDatabaseKey)
     }
 
     private suspend fun receiveLoop(id: Int) {
@@ -173,11 +205,11 @@ class AndroidTdlibController @Inject constructor(
             }
         } catch (error: Exception) {
             if (currentCoroutineContext().isActive && clientId == id) {
-                fail("TDLib update loop stopped: ${error.message ?: error.javaClass.simpleName}")
+                fail("TDLib update loop stopped. Your local data was not deleted.")
             }
         } catch (error: LinkageError) {
             if (currentCoroutineContext().isActive && clientId == id) {
-                fail("TDLib native update loop stopped: ${error.message ?: "linkage error"}")
+                fail("TDLib native update loop stopped. Your local data was not deleted.")
             }
         }
     }
@@ -223,8 +255,30 @@ class AndroidTdlibController @Inject constructor(
 
     private fun handleAuthorization(authorization: JSONObject, id: Int) {
         val type = authorization.optString("@type", "")
+
+        // Parameters must still be sent while a legacy database is being migrated. Every other
+        // active authorization state is held until the database is encrypted and re-keyed.
+        if (type == "authorizationStateWaitTdlibParameters") {
+            mutableState.value = TdlibState(
+                status = TdlibStatus.WAITING_FOR_PARAMETERS,
+                authorizationState = type,
+            )
+            if (parametersSent.compareAndSet(false, true)) sendParameters(id)
+            return
+        }
+        if (!databaseEncryptionReady.get() &&
+            type != "authorizationStateClosing" &&
+            type != "authorizationStateClosed"
+        ) {
+            if (mutableState.value.status != TdlibStatus.ERROR) {
+                mutableState.value = TdlibState(status = TdlibStatus.STARTING)
+            }
+            return
+        }
+
+        val preserveError = mutableState.value.status == TdlibStatus.ERROR &&
+            !logoutInProgress.get()
         val status = when (type) {
-            "authorizationStateWaitTdlibParameters" -> TdlibStatus.WAITING_FOR_PARAMETERS
             "authorizationStateWaitPhoneNumber" -> TdlibStatus.WAITING_FOR_PHONE_NUMBER
             "authorizationStateWaitCode", "authorizationStateWaitEmailCode" ->
                 TdlibStatus.WAITING_FOR_CODE
@@ -235,17 +289,16 @@ class AndroidTdlibController @Inject constructor(
             "authorizationStateClosed" -> TdlibStatus.CLOSED
             else -> TdlibStatus.AUTHENTICATING
         }
-        mutableState.value = TdlibState(
-            status = status,
-            authorizationState = type.ifEmpty { null },
-        )
+        if (!preserveError) {
+            mutableState.value = TdlibState(
+                status = status,
+                authorizationState = type.ifEmpty { null },
+            )
+        }
 
         when (type) {
-            "authorizationStateWaitTdlibParameters" -> {
-                if (parametersSent.compareAndSet(false, true)) sendParameters(id)
-            }
             "authorizationStateReady" -> {
-                if (readyHandledForClient != id) {
+                if (!preserveError && readyHandledForClient != id) {
                     readyHandledForClient = id
                     ensureDownloadWorkers()
                     syncChannel()
@@ -277,19 +330,25 @@ class AndroidTdlibController @Inject constructor(
 
     private fun sendParameters(id: Int) {
         val apiId = config.apiId ?: return
+        val key = databaseKey
+        if (key.isNullOrEmpty()) {
+            failDatabaseEncryption(id)
+            return
+        }
         val databaseDirectory = context.getDir("tdlib", Context.MODE_PRIVATE)
         val filesDirectory = File(context.filesDir, "tdlib-files").apply { mkdirs() }
         val language = Locale.getDefault().toLanguageTag().ifBlank { "en" }
         val deviceModel = Build.MODEL.ifBlank { "Android" }
+        val legacy = useLegacyDatabaseKey
 
         // This is the flattened v1.8.72 schema. Do not use the removed nested TdlibParameters
         // object or enable_storage_optimizer/ignore_file_names fields from old examples.
-        val request = JSONObject()
+        val parametersRequest = JSONObject()
             .put("@type", "setTdlibParameters")
             .put("use_test_dc", false)
             .put("database_directory", databaseDirectory.absolutePath)
             .put("files_directory", filesDirectory.absolutePath)
-            .put("database_encryption_key", "")
+            .put("database_encryption_key", if (legacy) "" else key)
             .put("use_file_database", true)
             .put("use_chat_info_database", true)
             .put("use_message_database", true)
@@ -300,7 +359,58 @@ class AndroidTdlibController @Inject constructor(
             .put("device_model", deviceModel)
             .put("system_version", Build.VERSION.RELEASE)
             .put("application_version", config.applicationVersion.ifBlank { "unknown" })
-        sendFireAndForget(id, request)
+        scope.launch {
+            try {
+                request(id, parametersRequest)
+                if (legacy) {
+                    request(
+                        id,
+                        JSONObject()
+                            .put("@type", "setDatabaseEncryptionKey")
+                            .put("new_encryption_key", key),
+                    )
+                    useLegacyDatabaseKey = false
+                    databaseEncryptionReady.set(true)
+                    refreshAuthorizationState(id)
+                }
+            } catch (error: TdlibRequestException) {
+                if (error.code == 401 && !legacy && databaseDirectoryHasFiles) {
+                    // The wrapped key may have been created just before an interrupted upgrade.
+                    // Try the legacy database once, then re-key it; never delete it on this path.
+                    useLegacyDatabaseKey = true
+                    databaseEncryptionReady.set(false)
+                    sendParameters(id)
+                } else {
+                    failDatabaseEncryption(id)
+                }
+            } catch (_: CancellationException) {
+                // The client was closed or the request was superseded.
+            } catch (_: Exception) {
+                failDatabaseEncryption(id)
+            } catch (_: LinkageError) {
+                failDatabaseEncryption(id)
+            }
+        }
+    }
+
+    private suspend fun refreshAuthorizationState(id: Int) {
+        if (clientId != id) return
+        val authorization = request(id, JSONObject().put("@type", "getAuthorizationState"))
+        if (clientId == id) handleAuthorization(authorization, id)
+    }
+
+    private fun failDatabaseEncryption(id: Int) {
+        databaseEncryptionReady.set(false)
+        fail("TDLib database encryption could not be initialized. Your existing data was not deleted.")
+        scope.launch {
+            try {
+                JsonClient.send(id, JSONObject().put("@type", "close").toString())
+            } catch (_: Exception) {
+                // The original security error remains visible; closing is best effort.
+            } catch (_: LinkageError) {
+                // The native library may already be unavailable.
+            }
+        }
     }
 
     private fun sendFireAndForget(
@@ -316,11 +426,11 @@ class AndroidTdlibController @Inject constructor(
                 // The client was closed or the request was superseded.
             } catch (error: Exception) {
                 if (reportErrors) {
-                    fail("TDLib request failed: ${error.message ?: error.javaClass.simpleName}")
+                    fail("TDLib request failed. Your local data was not deleted.")
                 }
             } catch (error: LinkageError) {
                 if (reportErrors) {
-                    fail("TDLib native request failed: ${error.message ?: "linkage error"}")
+                    fail("TDLib native request failed. Your local data was not deleted.")
                 }
             }
         }
@@ -1082,7 +1192,7 @@ class AndroidTdlibController @Inject constructor(
             } catch (error: LinkageError) {
                 mutableSyncState.value = mutableSyncState.value.copy(
                     status = ChannelSyncStatus.ERROR,
-                    message = "TDLib native sync failed: ${error.message ?: "linkage error"}",
+                    message = "TDLib native sync failed. Cached photos remain available.",
                 )
             }
         }
@@ -1582,7 +1692,7 @@ class AndroidTdlibController @Inject constructor(
             } catch (error: Exception) {
                 mutableState.value = TdlibState(
                     status = TdlibStatus.ERROR,
-                    message = "TDLib logged out, but the local cache could not be cleared: ${error.message}",
+                    message = "TDLib logged out, but the local cache could not be cleared. Contact support before retrying.",
                 )
             } finally {
                 logoutInProgress.set(false)
@@ -1652,8 +1762,12 @@ class AndroidTdlibController @Inject constructor(
     }
 
     private fun Throwable.userMessage(): String = when (this) {
-        is TdlibRequestException -> tdMessage
-        else -> message ?: javaClass.simpleName
+        is TdlibRequestException -> when (code) {
+            401 -> "The secure database session could not be unlocked."
+            420, 429 -> "Too many requests. Try again later."
+            else -> "TDLib could not complete this request. Try again."
+        }
+        else -> "TDLib could not complete this request. Try again."
     }
 
     private enum class DownloadKind {
@@ -1684,7 +1798,7 @@ class AndroidTdlibController @Inject constructor(
     private class TdlibRequestException(
         val code: Int,
         val tdMessage: String,
-    ) : Exception("$code: $tdMessage") {
+    ) : Exception("TDLib could not complete this request.") {
         fun requiresMembership(): Boolean {
             if (code != 400 && code != 403) return false
             return listOf(

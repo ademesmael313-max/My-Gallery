@@ -3,6 +3,7 @@ package com.mygallery.backup
 import android.content.Context
 import android.net.Uri
 import android.util.AtomicFile
+import com.mygallery.core.error.UserErrorMessage
 import com.mygallery.core.people.FaceModelController
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -115,7 +116,7 @@ class FaceModelStore @Inject constructor(
         } catch (error: Exception) {
             // Keep a previously valid installation usable if the new candidate was rejected.
             refresh()
-            error.message?.take(240) ?: "The model or provenance certificate is invalid."
+            UserErrorMessage.from(error, "The model or provenance certificate is invalid.")
         }
     }
 

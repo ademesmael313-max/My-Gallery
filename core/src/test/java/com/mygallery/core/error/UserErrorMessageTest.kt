@@ -1,0 +1,34 @@
+package com.mygallery.core.error
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class UserErrorMessageTest {
+    @Test
+    fun fixedApplicationValidationCanBeShown() {
+        assertEquals(
+            "Enter your phone number.",
+            UserErrorMessage.from(IllegalArgumentException("Enter your phone number."), "Cloud request failed."),
+        )
+    }
+
+    @Test
+    fun nativeAndFilesystemDetailsAreNeverExposed() {
+        val fallback = "The request could not be completed."
+        assertEquals(
+            fallback,
+            UserErrorMessage.from(
+                IllegalStateException("Failed to open /data/user/0/com.mygallery/files/private.jpg"),
+                fallback,
+            ),
+        )
+        assertEquals(
+            fallback,
+            UserErrorMessage.from(
+                IllegalStateException("TDLib authentication failed for +15551234567"),
+                fallback,
+            ),
+        )
+        assertEquals(fallback, UserErrorMessage.fromMessage(null, fallback))
+    }
+}

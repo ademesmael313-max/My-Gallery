@@ -37,8 +37,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.error.UserErrorMessage
+import com.mygallery.feature.R
 import com.mygallery.core.domain.PhotoEdit
 import com.mygallery.core.domain.PhotoFilter
 import kotlinx.coroutines.CancellationException
@@ -83,7 +86,7 @@ fun EditorDialog(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            previewError = error.message ?: "The edited preview could not be rendered."
+            previewError = UserErrorMessage.from(error, "The edited preview could not be rendered.")
         } finally {
             candidate?.let { if (!it.isRecycled) it.recycle() }
             previewPending = false
@@ -110,7 +113,7 @@ fun EditorDialog(
                 )
                 if (item.isCompressedPhoto) {
                     Text(
-                        "This source is a compressed Telegram photo. Only its posting date exists; " +
+                        "This source is a compressed cloud photo. Only its posting date exists; " +
                             "it has no EXIF metadata. The date below is the posting date, not a capture date.",
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
@@ -138,7 +141,7 @@ fun EditorDialog(
                         )
                         preview != null -> Image(
                             bitmap = preview!!.asImageBitmap(),
-                            contentDescription = "Edited photo preview",
+                            contentDescription = stringResource(R.string.edited_photo_preview),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -174,7 +177,9 @@ fun EditorDialog(
                 }
                 if (item.localPath == null) {
                     Text("Download the original before saving an edit.", color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = onPrepare, enabled = !saving) { Text("Download original") }
+                    TextButton(onClick = onPrepare, enabled = !saving) {
+                        Text(stringResource(R.string.download_original))
+                    }
                 }
                 EditSlider("Crop left", edit.cropLeft, 0f..0.45f, enabled = editingEnabled) {
                     edit = edit.copy(cropLeft = it)

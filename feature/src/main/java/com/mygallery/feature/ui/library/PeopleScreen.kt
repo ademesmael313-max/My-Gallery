@@ -62,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -69,6 +70,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.Person
 import com.mygallery.core.domain.PersonFace
+import com.mygallery.feature.R
 import com.mygallery.feature.ui.detail.DetailScreen
 
 @Composable
@@ -310,7 +312,7 @@ private fun PersonCard(
                     Text("${person.faceCount} face(s)", style = MaterialTheme.typography.bodySmall)
                 }
                 IconButton(onClick = onDelete) {
-                    Icon(Icons.Filled.Delete, contentDescription = "Delete ${person.name}")
+                    Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_person, person.name))
                 }
             }
         }
@@ -331,12 +333,12 @@ private fun PersonPage(
     var correctionFace by remember(person?.id) { mutableStateOf<PersonFace?>(null) }
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "Back to people") }
+            IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back_to_people)) }
             Text("Person", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.weight(1f))
             if (person != null) {
                 IconButton(onClick = { viewModel.deletePerson(person.id) }) {
-                    Icon(Icons.Filled.Delete, contentDescription = "Delete ${person.name}")
+                    Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_person, person.name))
                 }
             }
         }
@@ -438,7 +440,7 @@ private fun CorrectionDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
 }
 
