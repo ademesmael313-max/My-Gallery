@@ -161,7 +161,7 @@ fun InfoSheet(
                         )
                     }
                     Text(
-                        text = DateFormat.getDateTimeInstance().format(Date(item.takenAt)),
+                        text = photoDateLabel(item),
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.padding(bottom = 12.dp),
                     )
@@ -271,6 +271,16 @@ private fun InfoRow(label: String, value: String) {
             modifier = Modifier.padding(start = 16.dp),
         )
     }
+}
+
+/**
+ * Telegram's message.date is the posting time for both messagePhoto and messageDocument items.
+ * It is not an EXIF capture time. Compressed photos have no EXIF section; original documents can
+ * show their separately parsed capture metadata below.
+ */
+internal fun photoDateLabel(item: MediaItem): String {
+    val formatted = DateFormat.getDateTimeInstance().format(Date(item.takenAt))
+    return "Posted $formatted"
 }
 
 private fun formatBytes(bytes: Long): String {

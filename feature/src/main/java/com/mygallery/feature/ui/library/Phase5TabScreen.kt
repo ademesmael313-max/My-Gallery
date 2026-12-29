@@ -16,10 +16,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,7 +27,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,10 +39,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -73,10 +66,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -94,8 +85,6 @@ import com.mygallery.feature.R
 import com.mygallery.feature.ui.components.MediaImage
 import com.mygallery.feature.ui.detail.DetailScreen
 import com.mygallery.feature.ui.navigation.GalleryTab
-import java.text.DateFormat
-import java.util.Date
 
 /** Real Phase 5 destinations; Photos keeps its original paging and shared-element timeline. */
 @Composable
@@ -108,6 +97,9 @@ fun Phase5TabScreen(
     var viewerId by rememberSaveable { mutableStateOf<String?>(null) }
     var viewerInitial by remember { mutableStateOf<MediaItem?>(null) }
     var viewerSequence by remember { mutableStateOf<List<String>>(emptyList()) }
+    var storyItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var storyIndex by rememberSaveable { mutableStateOf(0) }
+    var storyVisible by remember { mutableStateOf(false) }
 
     fun open(item: MediaItem, sequence: List<MediaItem>) {
         viewerInitial = item
@@ -115,9 +107,29 @@ fun Phase5TabScreen(
         viewerId = item.id
     }
 
+    fun openStory(items: List<MediaItem>, index: Int) {
+        if (items.isEmpty()) return
+        storyItems = items
+        storyIndex = index.coerceIn(0, items.lastIndex)
+        storyVisible = true
+    }
+
     val lockedViewerId = viewerId?.takeIf { id -> state.lockedItems.any { it.id == id } }
     val accessibleSequence = viewerSequence.filter { id ->
         state.unlocked || state.lockedItems.none { it.id == id }
+    }
+    val resolvedStoryItems = remember(
+        state.items,
+        state.onThisDay,
+        state.memories,
+        state.favorites,
+        state.lockedItems,
+        state.trashedItems,
+        storyItems,
+    ) {
+        val currentById = (state.items + state.onThisDay + state.memories + state.favorites +
+            state.lockedItems + state.trashedItems).associateBy { it.id }
+        storyItems.map { currentById[it.id] ?: it }
     }
     LaunchedEffect(lockedViewerId, state.unlocked) {
         if (lockedViewerId != null && !state.unlocked) {
@@ -126,17 +138,37 @@ fun Phase5TabScreen(
             viewerSequence = emptyList()
         }
     }
+    LaunchedEffect(storyVisible, resolvedStoryItems, state.lockedItems, state.trashedItems, state.unlocked) {
+        if (storyVisible) {
+            val hiddenIds = state.trashedItems.map { it.id }.toSet() +
+                if (state.unlocked) emptySet<String>() else state.lockedItems.map { it.id }.toSet()
+            val hidden = resolvedStoryItems.any { item ->
+                item.id in hiddenIds || item.trashedAt != 0L || item.isLocked && !state.unlocked
+            }
+            if (hidden) {
+                storyVisible = false
+                storyItems = emptyList()
+            }
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        val contentDownloadsEnabled = viewerId == null && !storyVisible
         when (tab) {
-            GalleryTab.SEARCH -> SearchContent(state, viewModel, ::open, viewerId == null)
+            GalleryTab.SEARCH -> SearchContent(state, viewModel, ::open, contentDownloadsEnabled)
             GalleryTab.PEOPLE -> PeopleScreen(sharedTransitionScope = sharedTransitionScope)
-            GalleryTab.ALBUMS -> AlbumsContent(state, viewModel, ::open, viewerId == null)
+            GalleryTab.ALBUMS -> AlbumsContent(
+                state,
+                viewModel,
+                ::open,
+                ::openStory,
+                contentDownloadsEnabled,
+            )
             GalleryTab.LIBRARY -> LibraryContent(
                 state,
                 viewModel,
                 ::open,
-                downloadsEnabled = viewerId == null,
+                downloadsEnabled = contentDownloadsEnabled,
             )
             GalleryTab.PHOTOS -> Unit
         }
@@ -151,6 +183,28 @@ fun Phase5TabScreen(
                 onDismiss = { viewerId = null },
                 onCurrentMediaChanged = { viewerId = it },
                 onCurrentItemChanged = { viewerInitial = it },
+                onEdit = viewModel::startEdit,
+            )
+        }
+        if (storyVisible && resolvedStoryItems.isNotEmpty()) {
+            MemoryStoryViewer(
+                items = resolvedStoryItems,
+                startIndex = storyIndex,
+                onDismiss = {
+                    storyVisible = false
+                    storyItems = emptyList()
+                },
+                onVisibleItemsChanged = viewModel::setVisibleItems,
+                downloadsEnabled = true,
+            )
+        }
+        state.editingItem?.let { item ->
+            com.mygallery.feature.ui.detail.EditorDialog(
+                item = item,
+                onDismiss = viewModel::closeEditor,
+                onSave = viewModel::saveEdit,
+                onPrepare = { viewModel.prepareForEdit(item) },
+                saving = state.busy,
             )
         }
     }
@@ -272,6 +326,7 @@ private fun AlbumsContent(
     state: LibraryUiState,
     viewModel: LibraryViewModel,
     onOpen: (MediaItem, List<MediaItem>) -> Unit,
+    onPlayStory: (List<MediaItem>, Int) -> Unit,
     downloadsEnabled: Boolean,
 ) {
     var newAlbumTitle by rememberSaveable { mutableStateOf("") }
@@ -312,24 +367,26 @@ private fun AlbumsContent(
         if (state.onThisDay.isNotEmpty()) {
             item { SectionTitle("On this day") }
             item {
-                PhotoStrip(
-                    state.onThisDay,
-                    state.selectedIds,
-                    onOpen,
-                    viewModel::toggleSelection,
+                MemoryStoryReel(
+                    items = state.onThisDay,
+                    onPlay = onPlayStory,
                     onVisibleItemsChanged = viewModel::setVisibleItems,
                     downloadsEnabled = downloadsEnabled,
+                    active = downloadsEnabled,
+                    selectedIds = state.selectedIds,
+                    onSelectionChanged = viewModel::toggleSelection,
                 )
             }
         }
         if (state.memories.isNotEmpty()) {
             item { SectionTitle("Monthly memories") }
             item {
-                MemoryReel(
-                    state.memories,
-                    onOpen,
+                MemoryStoryReel(
+                    items = state.memories,
+                    onPlay = onPlayStory,
                     onVisibleItemsChanged = viewModel::setVisibleItems,
                     downloadsEnabled = downloadsEnabled,
+                    active = downloadsEnabled,
                 )
             }
         }
@@ -406,76 +463,6 @@ private fun AlbumCard(
                     downloadsEnabled = downloadsEnabled,
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun MemoryReel(
-    items: List<MediaItem>,
-    onOpen: (MediaItem, List<MediaItem>) -> Unit,
-    onVisibleItemsChanged: (List<MediaItem>) -> Unit,
-    downloadsEnabled: Boolean,
-) {
-    var index by rememberSaveable { mutableStateOf(0) }
-    var playing by rememberSaveable { mutableStateOf(true) }
-    val safeIndex = if (items.isEmpty()) 0 else index % items.size
-    val item = items.getOrNull(safeIndex) ?: return
-    LaunchedEffect(item.id, downloadsEnabled) {
-        if (downloadsEnabled) onVisibleItemsChanged(listOf(item))
-    }
-    val transition = rememberInfiniteTransition(label = "memory-pan-zoom")
-    val scale by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.14f,
-        animationSpec = infiniteRepeatable(tween(6_000), RepeatMode.Reverse),
-        label = "memory-scale",
-    )
-    val pan by transition.animateFloat(
-        initialValue = -10f,
-        targetValue = 10f,
-        animationSpec = infiniteRepeatable(tween(8_000), RepeatMode.Reverse),
-        label = "memory-pan",
-    )
-    LaunchedEffect(playing, items.size) {
-        if (playing) {
-            while (true) {
-                kotlinx.coroutines.delay(4_000L)
-                index = (index + 1) % items.size
-            }
-        }
-    }
-    Card(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        Column {
-            Box(
-                modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp))
-                    .clickable { onOpen(item, items) },
-            ) {
-                MediaImage(
-                    item = item,
-                    modifier = Modifier.fillMaxSize().graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = pan
-                    },
-                )
-                IconButton(
-                    onClick = { playing = !playing },
-                    modifier = Modifier.align(Alignment.BottomEnd),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = if (playing) "Pause memories" else "Play memories",
-                        tint = androidx.compose.ui.graphics.Color.White,
-                    )
-                }
-            }
-            Text(
-                "${safeIndex + 1}/${items.size}  ${item.caption.ifBlank { item.fileName }}",
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(12.dp),
-            )
         }
     }
 }

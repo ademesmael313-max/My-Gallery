@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,8 +54,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import java.text.DateFormat
-import java.util.Date
 
 @Composable
 fun DetailScreen(
@@ -69,6 +68,7 @@ fun DetailScreen(
     onDismiss: (Boolean) -> Unit,
     onCurrentMediaChanged: (String) -> Unit,
     onCurrentItemChanged: (MediaItem?) -> Unit = {},
+    onEdit: ((MediaItem) -> Unit)? = null,
     viewModel: DetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -310,9 +310,8 @@ fun DetailScreen(
                         .alpha((1f - dismissState.progress.value).coerceIn(0f, 1f)),
                     title = {
                         Text(
-                            text = currentItem?.let {
-                                DateFormat.getDateTimeInstance().format(Date(it.takenAt))
-                            } ?: stringResource(R.string.detail_title),
+                            text = currentItem?.takeIf { !it.isPlaceholder }?.let(::photoDateLabel)
+                                ?: stringResource(R.string.detail_title),
                             color = Color.White,
                         )
                     },
@@ -326,6 +325,22 @@ fun DetailScreen(
                         }
                     },
                     actions = {
+                        onEdit?.let { editCallback ->
+                            IconButton(
+                                enabled = currentItem != null && !currentItem.isPlaceholder &&
+                                    downloadsEnabled,
+                                onClick = {
+                                    infoVisible = false
+                                    currentItem?.let(editCallback)
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = "Edit a new copy",
+                                    tint = Color.White,
+                                )
+                            }
+                        }
                         IconButton(
                             enabled = currentItem != null && !currentItem.isPlaceholder &&
                                 downloadsEnabled,

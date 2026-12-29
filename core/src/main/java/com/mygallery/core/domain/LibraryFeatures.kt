@@ -148,3 +148,8 @@ data class PhotoEdit(
 }
 
 enum class PhotoFilter { NONE, MONOCHROME, WARM, COOL, VINTAGE }
+
+/** A saved edit must be a distinct app-owned item, never a replacement for its source row. */
+fun isNewEditedCopy(source: MediaItem, candidate: MediaItem): Boolean =
+    candidate.isLocalCopy && candidate.id != source.id && candidate.messageId != source.messageId &&
+        candidate.localPath != null && candidate.localPath != source.localPath

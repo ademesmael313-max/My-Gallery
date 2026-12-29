@@ -47,7 +47,6 @@ import com.mygallery.core.backup.BackupState
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.isTrashRecoveryAvailable
 import com.mygallery.core.domain.trashExpiresAt
-import com.mygallery.feature.ui.detail.EditorDialog
 import java.text.DateFormat
 import java.util.Date
 
@@ -122,14 +121,6 @@ internal fun LibraryContent(
                 downloadsEnabled = downloadsEnabled,
             )
         }
-    }
-    state.editingItem?.let { item ->
-        EditorDialog(
-            item = item,
-            onDismiss = viewModel::closeEditor,
-            onSave = viewModel::saveEdit,
-            onPrepare = { viewModel.prepareForEdit(item) },
-        )
     }
 }
 

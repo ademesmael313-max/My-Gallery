@@ -60,6 +60,33 @@ class LibraryFeaturesTest {
         assertEquals(trashedAt + TRASH_RECOVERY_MILLIS, trashExpiresAt(trashedAt))
     }
 
+    @Test
+    fun `edited copies must have a new identity and path`() {
+        val source = photo("source").copy(localPath = "/tmp/source.jpg")
+        val validCopy = source.copy(
+            id = "local:new",
+            messageId = -999L,
+            localPath = "/tmp/edited.jpg",
+            isLocalCopy = true,
+        )
+
+        assertTrue(isNewEditedCopy(source, validCopy))
+        assertFalse(isNewEditedCopy(source, validCopy.copy(id = source.id)))
+        assertFalse(isNewEditedCopy(source, validCopy.copy(messageId = source.messageId)))
+        assertFalse(isNewEditedCopy(source, validCopy.copy(localPath = source.localPath)))
+        assertFalse(isNewEditedCopy(source, validCopy.copy(isLocalCopy = false)))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `photo edits reject an inverted crop`() {
+        PhotoEdit(cropLeft = 0.8f, cropRight = 0.2f)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `photo edits reject rotation outside quarter turns`() {
+        PhotoEdit(rotationDegrees = 45f)
+    }
+
     private fun photo(id: String, takenAt: Long = 1_767_225_600_000L, caption: String = "") = MediaItem(
         id = id,
         chatId = -100123,

@@ -216,7 +216,8 @@ interface MediaDao {
     @Query("DELETE FROM media_items WHERE id = :id")
     suspend fun deleteItem(id: String)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    /** Editor copies are new rows; replacement could silently overwrite the source or another copy. */
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertLocalItem(item: MediaItemEntity)
 
     @Query("SELECT * FROM media_items WHERE chat_id = :chatId")
