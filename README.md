@@ -2,9 +2,10 @@
 
 A private, offline-first Android photo gallery backed by a user's Telegram channel through the
 official TDLib library. This branch contains the Phase 0 modular foundation, Phase 1 authentication
-and synchronization, the Phase 2 timeline/progressive-image pipeline, and the Phase 3 photo viewer.
-Device acceptance remains pending; see [PHASE_1.md](PHASE_1.md), [PHASE_2.md](PHASE_2.md), and
-[PHASE_3.md](PHASE_3.md).
+and synchronization, the Phase 2 timeline/progressive-image pipeline, the Phase 3 photo viewer, and
+the Phase 4 adaptive navigation shell. Device acceptance remains pending; see
+[PHASE_1.md](PHASE_1.md), [PHASE_2.md](PHASE_2.md), [PHASE_3.md](PHASE_3.md), and
+[PHASE_4.md](PHASE_4.md).
 
 ## Modules
 
@@ -13,7 +14,7 @@ Device acceptance remains pending; see [PHASE_1.md](PHASE_1.md), [PHASE_2.md](PH
 | `app` | Application/activity entry point, build-time local configuration, Hilt binding, official JSONJava TDLib implementation, message mapping, and background sync/downloads |
 | `core` | Domain models, connectivity contract, TDLib state/sync contracts, color/typography/shape/spacing/motion tokens, and Material 3 themes |
 | `data` | Room v3 database/DAO/entities/migrations, countable Paging repository, timeline metadata, and Android connectivity implementation |
-| `feature` | Animated login, timeline gallery/detail screens, MVVM ViewModels, gestures/selection, type-safe Navigation Compose routes, shared transitions, progressive Coil images, photo gestures/info sheet, and UI states |
+| `feature` | Animated login, adaptive tab/rail navigation, timeline gallery/detail screens, MVVM ViewModels, gestures/selection, type-safe Navigation Compose routes, shared transitions, progressive Coil images, photo gestures/info sheet, and UI states |
 
 The project uses Kotlin, Compose, Material 3, dynamic color on supported devices, minSdk 26,
 MVVM/UDF-style state flows, Coroutines/Flow, Hilt, Room, Paging 3, Coil 3, type-safe Navigation
@@ -66,6 +67,13 @@ See [PHASE_2.md](PHASE_2.md) for implementation details and the remaining device
   and system animation-scale handling.
 - Bounded viewer metadata windows and explicit grid/viewer download handoff. See
   [PHASE_3.md](PHASE_3.md) for the interaction model and remaining device checks.
+
+## Phase 4 source included
+
+- Floating pill and tablet/foldable rail navigation with a morphing active indicator.
+- Scroll-direction bar visibility and a selection action toolbar backed by shared grid state.
+- Type-safe tab routes with saved back stacks and restored lazy-list state. See
+  [PHASE_4.md](PHASE_4.md) for the destination-content boundary and remaining device checks.
 
 ## Toolchain pins
 
@@ -152,7 +160,8 @@ checklists and current validation boundaries are in [PHASE_0.md](PHASE_0.md) and
 ## Current implementation boundary
 
 The source now contains Phase 1 authentication, sync, live-update, download, and logout paths,
-the Phase 2 timeline and progressive-image pipeline, and the Phase 3 photo viewer. A clean checkout
+the Phase 2 timeline and progressive-image pipeline, the Phase 3 photo viewer, and the Phase 4
+adaptive navigation shell. A clean checkout
 still needs the native build step before TDLib can initialize on a device. This workspace has no
 Android SDK or full Android Gradle toolchain; pure-Kotlin checks were run with a temporary compiler,
 but Android compilation, APK generation, installation, and device acceptance tests have not run. No
@@ -167,6 +176,9 @@ configured-device test. The 20,000-item performance test remains a later gate.
 - **Phase 1 source:** authentication, channel sync, Room v2, live updates, downloads, and logout.
 - **Phase 2 (merged):** timeline gestures, countable paging, progressive images, Room v3, and
   visible-window downloads; Android/device acceptance remains pending.
-- **Phase 3 source (this branch):** photo viewer gestures, shared transitions, predictive back,
+- **Phase 3 (merged):** photo viewer gestures, shared transitions, predictive back,
   metadata/EXIF sheet, ambient color, and animation-scale handling; device acceptance pending.
-- **Later:** hardening, process-death/WorkManager recovery if required, and performance validation.
+- **Phase 4 source (this branch):** adaptive pill/rail navigation, scroll-aware bar visibility,
+  selection actions, and saved tab state; device acceptance pending.
+- **Later:** data-driven Search/Albums/Library destinations, hardening, process-death/WorkManager
+  recovery if required, and performance validation.

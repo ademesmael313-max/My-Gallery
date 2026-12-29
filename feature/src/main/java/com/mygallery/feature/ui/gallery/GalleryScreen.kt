@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -60,6 +61,7 @@ import com.mygallery.feature.ui.detail.rememberAnimationsEnabled
 @Composable
 fun GalleryScreen(
     sharedTransitionScope: SharedTransitionScope,
+    selection: GallerySelectionState,
     viewModel: GalleryViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -98,6 +100,7 @@ fun GalleryScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 TopAppBar(
                     title = {
@@ -187,6 +190,7 @@ fun GalleryScreen(
                                 downloadsEnabled = !overlayActive,
                                 animationsEnabled = animationsEnabled,
                                 onOpenMedia = { item, sequence ->
+                                    selection.finish()
                                     viewModel.setVisibleItems(emptyList())
                                     viewerInitialItem = item
                                     viewerCurrentItem = item
@@ -198,6 +202,7 @@ fun GalleryScreen(
                                 },
                                 onVisibleItemsChanged = viewModel::setVisibleItems,
                                 metadata = timelineMetadata,
+                                selection = selection,
                             )
                         }
                     }
