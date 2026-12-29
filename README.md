@@ -1,25 +1,26 @@
 # My-Gallery
 
 A private, offline-first Android photo gallery backed by a user's Telegram channel through the
-official TDLib library. This branch contains the **Phase 0 application foundation**: a
-multi-module Android project, design tokens/themes, and a guarded TDLib bootstrap. It does not
-yet synchronize channel photos or expose destructive actions.
+official TDLib library. This branch contains the Phase 0 modular foundation and Phase 1 source
+for authentication, channel synchronization, live updates, and logout. Device acceptance remains
+pending; see [PHASE_1.md](PHASE_1.md).
 
 ## Modules
 
 | Module | Responsibility |
 | --- | --- |
-| `app` | Application/activity entry point, build-time local configuration, Hilt binding, and official JSONJava TDLib implementation |
-| `core` | Domain models, connectivity contract, TDLib state contract, color/typography/shape/spacing/motion tokens, and Material 3 themes |
-| `data` | Room database/DAO/entities, Paging repository, and Android connectivity implementation |
-| `feature` | Gallery/detail screens, MVVM ViewModels, type-safe Navigation Compose routes, shared transitions, Coil images, and UI states |
+| `app` | Application/activity entry point, build-time local configuration, Hilt binding, official JSONJava TDLib implementation, message mapping, and background sync/downloads |
+| `core` | Domain models, connectivity contract, TDLib state/sync contracts, color/typography/shape/spacing/motion tokens, and Material 3 themes |
+| `data` | Room v2 database/DAO/entities/migration, Paging repository, and Android connectivity implementation |
+| `feature` | Animated login, gallery/detail screens, MVVM ViewModels, type-safe Navigation Compose routes, shared transitions, Coil images, and UI states |
 
 The project uses Kotlin, Compose, Material 3, dynamic color on supported devices, minSdk 26,
-MVVM/UDF-style state flows, Coroutines/Flow, Hilt, Room, Paging 3, Coil 3, WorkManager as a
-dependency for the later sync phase, type-safe Navigation Compose, and `SharedTransitionLayout`.
-The performance target remains 60/120 fps with 20,000+ photos; it is not claimed as measured yet.
+MVVM/UDF-style state flows, Coroutines/Flow, Hilt, Room, Paging 3, Coil 3, type-safe Navigation
+Compose, and `SharedTransitionLayout`. Background synchronization uses the application
+coroutine scope and persists its cursors in Room; it is not claimed as WorkManager/process-death
+recovery. The performance target remains 60/120 fps with 20,000+ photos and is not measured yet.
 
-## Phase 0 included
+## Phase 0 foundation
 
 - `app`, `core`, `data`, and `feature` Gradle modules with a shared version catalog.
 - Official TDLib **v1.8.72** JSONJava integration, pinned to commit
@@ -32,7 +33,19 @@ The performance target remains 60/120 fps with 20,000+ photos; it is not claimed
 - Asynchronous TDLib initialization with configuration/native error states and exact
   `FLOOD_WAIT_<seconds>` delay handling.
 - Existing Room-first gallery/detail behavior, loading, empty, error, and offline states.
-- No delete operation and no automatic deletion of local or channel photos.
+- No channel-photo delete operation.
+
+## Phase 1 source included
+
+- Animated phone, code, and 2FA password login screens.
+- Invite-link resolution with direct joining when TDLib reports no pre-join chat access, and a
+  membership-error fallback for visible chats.
+- Resumable background `searchChatMessages` passes for photos and image documents, with Room
+  cursors committed after successful batches.
+- Message ID, native file ID, remote unique file ID, date/edit date, size, dimensions, caption,
+  album ID, MIME type, local path, and download state in Room v2.
+- Live new, edited, deleted, and file-completion updates.
+- Confirmed logout of the TDLib session and clearing of the local gallery/sync cache.
 
 ## Toolchain pins
 
@@ -74,8 +87,8 @@ cp local.properties.example local.properties
 # The values come from https://my.telegram.org; do not commit this file.
 ```
 
-The invite link is reserved for the later channel synchronization phase. API ID/hash are needed
-for TDLib initialization. No real credentials are included in this repository.
+The invite link is used after authorization to resolve the configured channel. API ID/hash are
+needed for TDLib initialization. No real credentials are included in this repository.
 
 ### 3. Generate the official native libraries
 
@@ -110,20 +123,23 @@ Debug APK output:
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Install it with `adb install -r app/build/outputs/apk/debug/app-debug.apk`. The complete Phase 0
-test checklist and current validation status are in [PHASE_0.md](PHASE_0.md).
+Install it with `adb install -r app/build/outputs/apk/debug/app-debug.apk`. The Phase 0 and Phase 1
+checklists and current validation boundaries are in [PHASE_0.md](PHASE_0.md) and
+[PHASE_1.md](PHASE_1.md).
 
 ## Current implementation boundary
 
-The app can show its local gallery and TDLib status without pretending that synchronization has
-happened. Telegram phone/code/password authentication UI, invite-link resolution, channel
-history sync, media downloads, WorkManager scheduling, confirmed deletion, and the 20,000-item
-performance test remain later phases. A clean checkout needs the native build step before
-TDLib can initialize on a device.
+The source now contains Phase 1 authentication, sync, live-update, download, and logout paths.
+A clean checkout still needs the native build step before TDLib can initialize on a device. This
+workspace has no Java/Android toolchain, so compilation, APK generation, installation, and the
+acceptance tests have not run. No synchronization or “new post within seconds” result is claimed
+without a configured-device test. The 20,000-item performance test remains a later gate.
 
 ## Phase history
 
-- **Phase 0 (current):** modules, themes/tokens, and guarded official TDLib bootstrap.
+- **Phase 0 (merged):** modules, themes/tokens, and guarded official TDLib bootstrap.
 - **Phase 1 foundation (merged):** the original offline Room/Paging/Compose skeleton, retained in
   the module split above.
-- **Later:** authentication and sync, media delivery, hardening, and performance validation.
+- **Phase 1 source (this branch):** authentication, channel sync, Room v2, live updates, downloads,
+  and logout; device acceptance pending.
+- **Later:** hardening, process-death/WorkManager recovery if required, and performance validation.

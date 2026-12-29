@@ -29,8 +29,10 @@ setTdlibParameters use_test_dc:Bool database_directory:string files_directory:st
 ```
 
 The fields are flattened on the request. The old nested `TdlibParameters` object and the old
-`enable_storage_optimizer` / `ignore_file_names` fields are not used. Other methods used by the
-bootstrap are `getOption(name:string) = OptionValue` and `close = Ok`.
+`enable_storage_optimizer` / `ignore_file_names` fields are not used. Phase 1 also uses the
+flattened `searchChatMessages(chat_id, topic_id, query, sender_id, from_message_id, offset, limit,
+filter) = FoundChatMessages` signature, `checkChatInviteLink`, `joinChatByInviteLink`,
+`downloadFile`, and `logOut` from this same schema.
 
 The current authorization states handled by the controller include:
 
@@ -52,6 +54,19 @@ authorizationStateClosed
 The JSONJava native methods are `createClientId`, `send`, `receive`, `execute`, and
 `setLogMessageHandler`. Only one thread calls `receive` at a time. TDLib log callbacks are not
 used because calling TDLib methods from that callback is prohibited.
+
+## Phase 1 paging and membership notes
+
+The official `v1.8.72` schema says `chatInviteLinkInfo.chat_id` is zero when the user has no
+access before joining; that case goes directly to `joinChatByInviteLink`. For a visible chat, an
+inaccessible history search may return `Can't access the chat`; that response, plus legacy
+membership errors, triggers a join attempt. Other request failures remain visible as sync errors.
+
+`foundChatMessages.next_from_message_id` is the next history boundary. The pager follows each new
+nonzero cursor with `offset=0`, does not infer completion from a short or empty page, and stops
+after indexing a response whose cursor was already requested (or whose cursor is zero). Batch
+writes and cursor updates are atomic in Room, so boundary duplicates are harmless and an
+interrupted pass can resume.
 
 ## Exact native build
 
@@ -130,8 +145,8 @@ telegram.invite_link=
 ```
 
 Get API credentials from https://my.telegram.org. The values are read only while configuring
-the Android build and are never committed or hard-coded. The invite link is retained for the
-later invite/channel synchronization phase; it is not needed just to initialize TDLib. The
+the Android build and are never committed or hard-coded. After authorization, the invite link is
+used to resolve the configured channel and conditionally join it when required. The
 `local.properties` file is ignored by Git. Do not put credentials in test fixtures, logs, or
 source files.
 
@@ -144,13 +159,16 @@ configuration, loads `tdjsonjava`, creates a client, starts one receive loop, an
 Authorization state and setup errors are exposed through `TdlibState` and shown in the gallery.
 
 A missing API ID/hash or missing/incompatible native library produces an error state instead of
-a crash. The app can still render its themed Room-backed empty/offline states. Actual Telegram
-authentication and channel synchronization remain later-phase work.
+a crash. The app can still render its themed Room-backed empty/offline states. Phase 1 adds
+phone/code/password authentication, invite resolution, conditional joining, background history
+sync, live message/file updates, downloads, and confirmed logout. These paths still require
+on-device verification.
 
 For an error with code `429` and a message containing `FLOOD_WAIT_<seconds>`, the controller
 suspends for exactly the advertised number of seconds before retrying that request. It does
-not tight-loop and does not treat other error codes as FLOOD_WAIT responses. The sync worker in
-the later phase must also persist its cursor only after a successful batch.
+not tight-loop and does not treat other error codes as FLOOD_WAIT responses. Logout disables
+that retry. Each successful history batch is written with its cursor in one Room transaction;
+an incomplete cursor is resumed on the next ready-state start.
 
 ## Verification commands
 

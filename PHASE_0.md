@@ -165,6 +165,6 @@ absent and ignored.
 
 ## Stop point
 
-Do not start authentication/channel synchronization until the configured-machine build and the
-runtime checklist above pass. This phase is ready for review, but its device acceptance criterion
-remains unverified in the current workspace.
+Phase 0’s configured-machine build and runtime checklist remain unverified in this workspace.
+Phase 1 source on the current branch is review-only and does not satisfy or prove this earlier
+device acceptance gate; see `PHASE_1.md` for its separate pending checklist.
