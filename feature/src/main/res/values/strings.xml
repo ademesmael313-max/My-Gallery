@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gallery_title">My Gallery</string>
+    <string name="gallery_subtitle">Private Telegram cloud</string>
+    <string name="photo_thumbnail">Photo thumbnail</string>
+    <string name="loading_gallery">Loading your photos…</string>
+    <string name="loading_photo">Opening photo…</string>
+    <string name="empty_gallery_title">No photos yet</string>
+    <string name="empty_gallery_message">Connect your Telegram account and sync to fill your gallery.</string>
+    <string name="empty_offline_title">You’re offline</string>
+    <string name="empty_offline_message">No cached photos are available yet.</string>
+    <string name="error_gallery_title">Couldn’t load your gallery</string>
+    <string name="error_gallery_message">Something went wrong while reading the local index.</string>
+    <string name="error_with_cached_message">Couldn’t refresh. Your saved photos are still available.</string>
+    <string name="retry">Retry</string>
+    <string name="offline_title">You’re offline</string>
+    <string name="offline_message">Showing photos saved on this device.</string>
+    <string name="detail_title">Photo</string>
+    <string name="back">Back</string>
+    <string name="detail_not_found_title">Photo not found</string>
+    <string name="detail_not_found_message">This photo is not in the local index.</string>
+    <string name="detail_error_title">Couldn’t open this photo</string>
+    <string name="detail_error_message">Try again or return to the gallery.</string>
+    <string name="detail_metadata">%1$d × %2$d  •  %3$s</string>
+    <string name="tdlib_title">Telegram connection</string>
+    <string name="tdlib_error_title">Telegram needs attention</string>
+    <string name="tdlib_error_message">TDLib could not be initialized.</string>
+    <string name="tdlib_starting">Starting the official TDLib engine…</string>
+    <string name="tdlib_waiting_parameters">Preparing the secure Telegram session…</string>
+    <string name="tdlib_waiting_phone">Enter your phone number to continue.</string>
+    <string name="tdlib_waiting_code">Enter the authentication code to continue.</string>
+    <string name="tdlib_waiting_password">Enter your account password to continue.</string>
+    <string name="tdlib_authenticating">Waiting for Telegram authorization…</string>
+    <string name="tdlib_closed">The Telegram session is closed.</string>
+</resources>

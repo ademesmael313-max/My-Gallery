@@ -1,6 +1,10 @@
-# Phase 1 completion manifest
+# Phase 1 foundation manifest (historical)
 
-## Complete files
+> This is the merged Phase 1 foundation record. Phase 0 has since split those sources into
+> `core`, `data`, and `feature` modules and added the TDLib/bootstrap work. Use `PHASE_0.md`
+> for the current file manifest, build steps, and validation status.
+
+## Complete files (original Phase 1 layout)
 
 The complete source and configuration files are saved in the workspace:
 

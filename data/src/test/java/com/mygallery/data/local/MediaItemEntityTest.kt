@@ -1,0 +1,81 @@
+package com.mygallery.data.local
+
+import com.mygallery.core.domain.DownloadState
+import com.mygallery.core.domain.MediaKind
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class MediaItemEntityTest {
+    @Test
+    fun `maps every indexed field to the domain model`() {
+        val entity = MediaItemEntity(
+            id = "-100123:42",
+            chatId = -100123,
+            messageId = 42,
+            takenAt = 1_767_225_600_000,
+            width = 1080,
+            height = 1920,
+            localPath = "/data/user/0/com.mygallery/files/media/42.jpg",
+            remoteFileId = 7,
+            mimeType = "image/jpeg",
+            byteCount = 2_048,
+            kind = MediaKind.PHOTO,
+            downloadState = DownloadState.DOWNLOADED,
+        )
+
+        val item = entity.toMediaItem()
+
+        assertEquals(entity.id, item.id)
+        assertEquals(entity.chatId, item.chatId)
+        assertEquals(entity.messageId, item.messageId)
+        assertEquals(entity.takenAt, item.takenAt)
+        assertEquals(entity.width, item.width)
+        assertEquals(entity.height, item.height)
+        assertEquals(entity.localPath, item.localPath)
+        assertEquals(entity.remoteFileId, item.remoteFileId)
+        assertEquals(entity.mimeType, item.mimeType)
+        assertEquals(entity.byteCount, item.byteCount)
+        assertEquals(entity.kind, item.kind)
+        assertEquals(entity.downloadState, item.downloadState)
+    }
+
+    @Test
+    fun `keeps an indexed item when its local file is not downloaded`() {
+        val entity = MediaItemEntity(
+            id = "-100123:43",
+            chatId = -100123,
+            messageId = 43,
+            takenAt = 1_767_225_600_000,
+            width = 1080,
+            height = 1080,
+            localPath = null,
+            remoteFileId = 8,
+            mimeType = "image/jpeg",
+            byteCount = 1_024,
+            kind = MediaKind.PHOTO,
+            downloadState = DownloadState.NOT_DOWNLOADED,
+        )
+
+        val item = entity.toMediaItem()
+
+        assertNull(item.localPath)
+        assertEquals(DownloadState.NOT_DOWNLOADED, item.downloadState)
+    }
+
+    @Test
+    fun `enum converters round trip`() {
+        val converters = MediaTypeConverters()
+
+        assertEquals(
+            MediaKind.VIDEO,
+            converters.mediaKindFromString(converters.mediaKindToString(MediaKind.VIDEO)),
+        )
+        assertEquals(
+            DownloadState.FAILED,
+            converters.downloadStateFromString(
+                converters.downloadStateToString(DownloadState.FAILED),
+            ),
+        )
+    }
+}
