@@ -39,8 +39,10 @@ class MediaFileActions @Inject constructor(
         file.isFile && file.length() > 0L && (expectedSize <= 0L || file.length() == expectedSize)
 
     suspend fun share(items: List<MediaItem>, activity: Activity) {
-        val photos = items.filter { it.kind == MediaKind.PHOTO }
-        require(photos.isNotEmpty()) { "Select at least one photo to share." }
+        require(items.isNotEmpty() && items.all { it.kind == MediaKind.PHOTO }) {
+            "Select at least one photo to share; unsupported media cannot be included."
+        }
+        val photos = items
         val files = mutableListOf<File?>()
         for (photo in photos) files += prepare(photo)
         if (files.any { it == null }) {
@@ -71,8 +73,10 @@ class MediaFileActions @Inject constructor(
     }
 
     suspend fun download(items: List<MediaItem>) {
-        val photos = items.filter { it.kind == MediaKind.PHOTO }
-        require(photos.isNotEmpty()) { "Select at least one photo to download." }
+        require(items.isNotEmpty() && items.all { it.kind == MediaKind.PHOTO }) {
+            "Select at least one photo to download; unsupported media cannot be included."
+        }
+        val photos = items
         // Resolve every original before writing any destination, so an unavailable remote file
         // cannot leave a misleading partially prepared batch.
         val prepared = photos.map { item ->

@@ -27,6 +27,10 @@ class MediaItemEntityTest {
             caption = "A caption",
             albumId = 99,
             editDate = 1_767_225_700_000,
+            isFavorite = true,
+            isLocked = true,
+            trashedAt = 1_767_225_800_000,
+            isLocalCopy = true,
         )
 
         val item = entity.toMediaItem()
@@ -47,6 +51,10 @@ class MediaItemEntityTest {
         assertEquals(entity.caption, item.caption)
         assertEquals(entity.albumId, item.albumId)
         assertEquals(entity.editDate, item.editDate)
+        assertTrue(item.isFavorite)
+        assertTrue(item.isLocked)
+        assertEquals(entity.trashedAt, item.trashedAt)
+        assertTrue(item.isLocalCopy)
     }
 
     @Test
@@ -170,6 +178,44 @@ class MediaItemEntityTest {
         assertEquals("PENDING", merged.smartStatus)
         assertEquals("", merged.fileName)
         assertTrue(merged.isCompressedPhoto)
+    }
+
+    @Test
+    fun `TDLib refresh preserves favorite lock and trash decisions`() {
+        val previous = MediaItemEntity(
+            id = "-100123:42",
+            chatId = -100123,
+            messageId = 42,
+            takenAt = 1_767_225_600_000,
+            width = 1080,
+            height = 1920,
+            localPath = "/tmp/photo.jpg",
+            remoteFileId = "unique-7",
+            tdlibFileId = 7,
+            mimeType = "image/jpeg",
+            byteCount = 2_048,
+            kind = MediaKind.PHOTO,
+            downloadState = DownloadState.DOWNLOADED,
+            isFavorite = true,
+            isLocked = true,
+            trashedAt = 123L,
+            isLocalCopy = true,
+        )
+        val refreshed = previous.copy(
+            caption = "Updated remotely",
+            isFavorite = false,
+            isLocked = false,
+            trashedAt = 0L,
+            isLocalCopy = false,
+        )
+
+        val merged = refreshed.withPreservedDownload(previous)
+
+        assertTrue(merged.isFavorite)
+        assertTrue(merged.isLocked)
+        assertEquals(123L, merged.trashedAt)
+        assertTrue(merged.isLocalCopy)
+        assertEquals("Updated remotely", merged.caption)
     }
 
     @Test

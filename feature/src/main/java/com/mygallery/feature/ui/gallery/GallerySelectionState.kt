@@ -25,6 +25,10 @@ class GallerySelectionState {
     val selectedCount: Int
         get() = selectedIds.size
 
+    /** Immutable snapshot for actions launched from the navigation toolbar. */
+    val selectedItemIds: Set<String>
+        get() = selectedIds.keys.toSet()
+
     fun isSelected(id: String): Boolean = selectedIds.containsKey(id)
 
     fun setSelected(id: String, selected: Boolean) {
@@ -32,8 +36,8 @@ class GallerySelectionState {
     }
 
     fun toggleFromLongPress(item: MediaItem) {
-        // Timeline placeholders are not downloadable media and must not enter a selection.
-        if (item.isPlaceholder) return
+        // Placeholders, locked rows, and trash are not shareable/downloadable gallery media.
+        if (item.isPlaceholder || item.isLocked || item.trashedAt != 0L) return
         add = !isSelected(item.id)
         setSelected(item.id, add)
         active = true

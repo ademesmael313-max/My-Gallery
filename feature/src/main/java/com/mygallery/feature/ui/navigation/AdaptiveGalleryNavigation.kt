@@ -2,7 +2,15 @@
 
 package com.mygallery.feature.ui.navigation
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -38,6 +46,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,6 +72,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
@@ -70,7 +81,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -97,7 +110,32 @@ fun AdaptiveGalleryNavigation(
     val selectedTab = GalleryTab.fromRoute(currentEntry?.destination?.route) ?: GalleryTab.PHOTOS
     val selection = remember { GallerySelectionState() }
     val galleryViewModel: GalleryViewModel = hiltViewModel()
+    val galleryUiState by galleryViewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val activity = context.findGalleryActivity()
+    var pendingDownloadIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val downloadPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) galleryViewModel.downloadSelected(pendingDownloadIds)
+    }
     var navigationBarVisible by rememberSaveable { mutableStateOf(true) }
+
+    fun requestDownload() {
+        val ids = selection.selectedItemIds
+        if (ids.isEmpty()) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownloadIds = ids
+            downloadPermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            galleryViewModel.downloadSelected(ids)
+        }
+    }
 
     fun updateNavigationVisibility(delta: Float) {
         if (delta > 0f && navigationBarVisible) {
@@ -184,6 +222,16 @@ fun AdaptiveGalleryNavigation(
                                     selection = selection,
                                     showSelection = selectionToolbarVisible,
                                     onSelectTab = ::selectTab,
+                                    onShare = {
+                                        activity?.let {
+                                            galleryViewModel.shareSelected(
+                                                it,
+                                                selection.selectedItemIds,
+                                            )
+                                        }
+                                    },
+                                    onDownload = ::requestDownload,
+                                    busy = galleryUiState.busy,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -277,6 +325,9 @@ private fun ModernNavigationSurface(
     selection: GallerySelectionState,
     showSelection: Boolean,
     onSelectTab: (GalleryTab) -> Unit,
+    onShare: () -> Unit,
+    onDownload: () -> Unit,
+    busy: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -295,7 +346,12 @@ private fun ModernNavigationSurface(
             label = "gallery-navigation-mode",
         ) { selecting ->
             if (selecting) {
-                SelectionActionToolbar(selection = selection)
+                SelectionActionToolbar(
+                    selection = selection,
+                    onShare = onShare,
+                    onDownload = onDownload,
+                    busy = busy,
+                )
             } else {
                 TabNavigationContent(
                     selectedTab = selectedTab,
@@ -384,7 +440,12 @@ private fun TabNavigationContent(
 }
 
 @Composable
-private fun SelectionActionToolbar(selection: GallerySelectionState) {
+private fun SelectionActionToolbar(
+    selection: GallerySelectionState,
+    onShare: () -> Unit,
+    onDownload: () -> Unit,
+    busy: Boolean,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -398,6 +459,24 @@ private fun SelectionActionToolbar(selection: GallerySelectionState) {
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        IconButton(
+            onClick = onShare,
+            enabled = selection.selectedCount > 0 && !busy,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Share,
+                contentDescription = stringResource(R.string.selection_share),
+            )
+        }
+        IconButton(
+            onClick = onDownload,
+            enabled = selection.selectedCount > 0 && !busy,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Download,
+                contentDescription = stringResource(R.string.selection_download),
+            )
+        }
         TextButton(
             onClick = selection::clearSelection,
             enabled = selection.selectedCount > 0,
@@ -411,4 +490,10 @@ private fun SelectionActionToolbar(selection: GallerySelectionState) {
             )
         }
     }
+}
+
+private tailrec fun Context.findGalleryActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> base.findGalleryActivity()
+    else -> null
 }

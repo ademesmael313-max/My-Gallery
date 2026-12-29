@@ -195,11 +195,18 @@ private fun SearchContent(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         ) { Text("Search") }
         state.message?.let { Message(it) }
+        if (state.selectedIds.isNotEmpty()) {
+            LibrarySelectionActions(
+                state = state,
+                viewModel = viewModel,
+                modifier = Modifier.padding(vertical = 6.dp),
+            )
+        }
         PhotoGrid(
-            items = state.searchResults,
+            items = state.visibleSearchResults,
             modifier = Modifier.fillMaxWidth().weight(1f),
             selectedIds = state.selectedIds,
-            onOpen = { item -> onOpen(item, state.searchResults) },
+            onOpen = { item -> onOpen(item, state.visibleSearchResults) },
             onSelectionChanged = viewModel::toggleSelection,
             onVisibleItemsChanged = viewModel::setVisibleItems,
             downloadsEnabled = downloadsEnabled,
@@ -225,6 +232,13 @@ private fun AlbumsContent(
             )
         }
         if (state.selectedIds.isNotEmpty()) {
+            item {
+                LibrarySelectionActions(
+                    state = state,
+                    viewModel = viewModel,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+            }
             item {
                 OutlinedTextField(
                     value = newAlbumTitle,

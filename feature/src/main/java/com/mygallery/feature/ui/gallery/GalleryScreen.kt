@@ -143,6 +143,14 @@ fun GalleryScreen(
                     state = uiState.sync,
                     onRetry = { viewModel.syncChannel() },
                 )
+                uiState.actionMessage?.let { message ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
 
                 Box(
                     modifier = Modifier

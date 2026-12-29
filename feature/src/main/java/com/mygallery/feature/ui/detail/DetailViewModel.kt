@@ -152,8 +152,9 @@ class DetailViewModel @Inject constructor(
 
     fun setVisibleItems(items: List<MediaItem>) {
         tdlibController.setVisibleItems(
-            items.filter { !it.isPlaceholder && (includeLocked.value || !it.isLocked) }
-                .distinctBy { it.id }.map { item ->
+            items.filter {
+                !it.isPlaceholder && it.trashedAt == 0L && (includeLocked.value || !it.isLocked)
+            }.distinctBy { it.id }.map { item ->
                 VisibleMediaDownload(
                     mediaId = item.id,
                     fullFileId = item.tdlibFileId,
