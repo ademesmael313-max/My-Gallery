@@ -2,7 +2,6 @@
 
 package com.mygallery.feature.ui.gallery
 
-import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.rememberSharedContentState
@@ -15,6 +14,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -76,6 +76,7 @@ import com.mygallery.core.timeline.timelineTileSizeDp
 import com.mygallery.core.timeline.toPlaceholderMedia
 import com.mygallery.feature.R
 import com.mygallery.feature.ui.components.MediaImage
+import com.mygallery.feature.ui.detail.sharedBoundsMotionSpec
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -93,8 +94,14 @@ import kotlin.math.sqrt
 fun TimelineGrid(
     pagingItems: LazyPagingItems<MediaItem>,
     sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
-    onOpenMedia: (String) -> Unit,
+    focusedMediaId: String?,
+    focusedItem: MediaItem?,
+    viewerSharedVisible: Boolean,
+    sharedTransitionPending: Boolean,
+    retainFocusedTile: Boolean,
+    downloadsEnabled: Boolean,
+    animationsEnabled: Boolean,
+    onOpenMedia: (MediaItem, List<String>) -> Unit,
     onVisibleItemsChanged: (List<MediaItem>) -> Unit,
     metadata: List<TimelineMetadata>,
 ) {
@@ -121,6 +128,11 @@ fun TimelineGrid(
         timelineMetadata.map { it.toPlaceholderMedia() }
     }
     val timeline = remember(timelineItems, mode) { buildTimeline(timelineItems, mode) }
+    // A viewer session follows the tiles in this exact layout. In aggregated modes this avoids
+    // returning to a photo that has no representative tile in the grid.
+    val viewerSequence = remember(timeline.entries) {
+        timeline.entries.mapNotNull { it.tile?.media?.id }.distinct()
+    }
     val pagingIndexes = remember(timelineMetadata) {
         timelineMetadata.mapIndexed { index, item -> item.id to index }.toMap()
     }
@@ -184,7 +196,26 @@ fun TimelineGrid(
         }
         val visibleIndexes = listState.layoutInfo.visibleItemsInfo.map { it.index }
 
-        LaunchedEffect(visibleIndexes, rows, loadedById) {
+        // Keep the current viewer photo's tile composed behind the overlay. This is what gives
+        // the return shared-element transition a real source even after several photo swipes.
+        LaunchedEffect(
+            focusedMediaId,
+            focusedItem?.isPlaceholder,
+            downloadsEnabled,
+            rows,
+            visibleIndexes,
+            retainFocusedTile,
+        ) {
+            if (!retainFocusedTile) return@LaunchedEffect
+            val id = focusedMediaId ?: return@LaunchedEffect
+            val rowIndex = rows.indexOfFirst { row -> row.tiles.any { it.media.id == id } }
+            if (rowIndex >= 0 && visibleIndexes.none { it == rowIndex }) {
+                listState.scrollToItem(rowIndex)
+            }
+        }
+
+        LaunchedEffect(visibleIndexes, rows, loadedById, downloadsEnabled) {
+            if (!downloadsEnabled) return@LaunchedEffect
             val visibleMedia = visibleIndexes.sorted().flatMap { index ->
                 rows.getOrNull(index)?.tiles.orEmpty().mapNotNull { tile ->
                     loadedById[tile.media.id]
@@ -282,12 +313,22 @@ fun TimelineGrid(
                                     } else {
                                         null
                                     }
-                                    val item = pagedItem ?: loadedById[tile.media.id] ?: tile.media
+                                    val focusedTileItem = focusedItem?.takeIf {
+                                        it.id == tile.media.id && !it.isPlaceholder
+                                    }
+                                    val focusedPlaceholder = focusedItem?.takeIf {
+                                        it.id == tile.media.id
+                                    }
+                                    val item = focusedTileItem
+                                        ?: pagedItem
+                                        ?: loadedById[tile.media.id]
+                                        ?: focusedPlaceholder
+                                        ?: tile.media
                                     val tileModifier = Modifier
                                         .width(tileSizeDp.dp)
                                         .height(tileSizeDp.dp)
                                         .animateContentSize()
-                                    if (item.isPlaceholder) {
+                                    if (item.isPlaceholder && focusedItem?.id != item.id) {
                                         Box(
                                             modifier = tileModifier
                                                 .clip(RoundedCornerShape(12.dp))
@@ -304,9 +345,12 @@ fun TimelineGrid(
                                         TimelineTileContent(
                                             tile = tile.copy(media = item),
                                             modifier = tileModifier,
+                                            sharedElementVisible = item.id != focusedMediaId ||
+                                                !viewerSharedVisible,
+                                            sharedTransitionPending = sharedTransitionPending,
                                             selected = selectedIds.containsKey(item.id),
                                             selectionActive = selectionActive,
-                                            onOpen = { onOpenMedia(item.id) },
+                                            onOpen = { onOpenMedia(item, viewerSequence) },
                                             onLongPress = { media ->
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 val wasSelected = selectedIds.containsKey(media.id)
@@ -327,7 +371,7 @@ fun TimelineGrid(
                                                 else tileBounds[id] = bounds
                                             },
                                             sharedTransitionScope = sharedTransitionScope,
-                                            animatedVisibilityScope = animatedVisibilityScope,
+                                            animationsEnabled = animationsEnabled,
                                         )
                                     }
                                 }
@@ -416,6 +460,8 @@ private fun TimelineHeaderContent(header: TimelineHeader) {
 private fun TimelineTileContent(
     tile: TimelineTile,
     modifier: Modifier,
+    sharedElementVisible: Boolean,
+    sharedTransitionPending: Boolean,
     selected: Boolean,
     selectionActive: Boolean,
     onOpen: () -> Unit,
@@ -423,36 +469,19 @@ private fun TimelineTileContent(
     onToggleSelection: (String) -> Unit,
     onBoundsChanged: (String, Rect?) -> Unit,
     sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
+    animationsEnabled: Boolean,
 ) {
     val sharedModifier = with(sharedTransitionScope) {
-        Modifier.sharedElement(
+        Modifier.sharedElementWithCallerManagedVisibility(
             rememberSharedContentState(key = "media-${tile.media.id}"),
-            animatedVisibilityScope,
+            visible = sharedElementVisible,
+            boundsTransform = { _, _ -> sharedBoundsMotionSpec(animationsEnabled) },
         )
     }
     DisposableEffect(tile.media.id) {
         onDispose { onBoundsChanged(tile.media.id, null) }
     }
-    Box(
-        modifier = sharedModifier
-            .then(modifier)
-            .clip(RoundedCornerShape(12.dp))
-            .border(
-                width = if (selected) 3.dp else 0.dp,
-                color = MaterialTheme.colorScheme.primary,
-                shape = RoundedCornerShape(12.dp),
-            )
-            .combinedClickable(
-                onClick = {
-                    if (selectionActive) onToggleSelection(tile.media.id) else onOpen()
-                },
-                onLongClick = { onLongPress(tile.media) },
-            )
-            .onGloballyPositioned { coordinates ->
-                onBoundsChanged(tile.media.id, coordinates.boundsInRoot())
-            },
-    ) {
+    val content: @Composable BoxScope.() -> Unit = {
         MediaImage(
             item = tile.media,
             modifier = Modifier.fillMaxSize(),
@@ -471,6 +500,47 @@ private fun TimelineTileContent(
                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                     style = MaterialTheme.typography.labelSmall,
                 )
+            }
+        }
+    }
+    val interactionModifier = Modifier
+        .clip(RoundedCornerShape(12.dp))
+        .border(
+            width = if (selected) 3.dp else 0.dp,
+            color = MaterialTheme.colorScheme.primary,
+            shape = RoundedCornerShape(12.dp),
+        )
+        .combinedClickable(
+            onClick = {
+                if (selectionActive) onToggleSelection(tile.media.id) else onOpen()
+            },
+            onLongClick = { onLongPress(tile.media) },
+        )
+    val positionedModifier = Modifier.onGloballyPositioned { coordinates ->
+        onBoundsChanged(tile.media.id, coordinates.boundsInRoot())
+    }
+    Box {
+        Box(
+            modifier = sharedModifier
+                .then(modifier)
+                .then(if (sharedElementVisible) interactionModifier else Modifier)
+                .then(positionedModifier),
+        ) {
+            if (sharedElementVisible) {
+                with(this) { content() }
+            }
+        }
+        // Keep the open viewer's source tile visible behind it when no shared transition is
+        // running. During a real transition only the target copy is rendered.
+        if (!sharedElementVisible && !sharedTransitionScope.isTransitionActive &&
+            !sharedTransitionPending
+        ) {
+            Box(
+                modifier = modifier
+                    .then(interactionModifier)
+                    .then(positionedModifier),
+            ) {
+                with(this) { content() }
             }
         }
     }

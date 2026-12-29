@@ -14,7 +14,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.toRoute
 import com.mygallery.core.tdlib.TdlibStatus
 import com.mygallery.feature.ui.login.LoginScreen
 
@@ -39,19 +38,6 @@ fun MyGalleryApp() {
                 composable<GalleryRoute> {
                     com.mygallery.feature.ui.gallery.GalleryScreen(
                         sharedTransitionScope = this@SharedTransitionLayout,
-                        animatedVisibilityScope = this@composable,
-                        onOpenMedia = { mediaId ->
-                            navController.navigate(DetailRoute(mediaId))
-                        },
-                    )
-                }
-                composable<DetailRoute> { backStackEntry ->
-                    val route = backStackEntry.toRoute<DetailRoute>()
-                    com.mygallery.feature.ui.detail.DetailScreen(
-                        mediaId = route.mediaId,
-                        sharedTransitionScope = this@SharedTransitionLayout,
-                        animatedVisibilityScope = this@composable,
-                        onBack = { navController.popBackStack() },
                     )
                 }
             }

@@ -1,188 +1,353 @@
-@file:OptIn(ExperimentalSharedTransitionApi::class)
+@file:OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
 
 package com.mygallery.feature.ui.detail
 
-import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.rememberSharedContentState
-import androidx.compose.animation.sharedElement
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.mygallery.feature.R
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.viewer.clamp01
+import com.mygallery.core.viewer.viewerWindow
+import com.mygallery.feature.R
 import com.mygallery.feature.ui.components.LoadingMessage
-import com.mygallery.feature.ui.components.MediaImage
 import com.mygallery.feature.ui.components.OfflineBanner
 import com.mygallery.feature.ui.components.StateMessage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DetailScreen(
     mediaId: String,
+    initialItem: MediaItem? = null,
+    viewerSequence: List<String> = emptyList(),
     sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
-    onBack: () -> Unit,
+    sharedElementEnabled: Boolean = true,
+    sharedElementVisible: Boolean = true,
+    downloadsEnabled: Boolean = true,
+    onDismiss: (Boolean) -> Unit,
+    onCurrentMediaChanged: (String) -> Unit,
+    onCurrentItemChanged: (MediaItem?) -> Unit = {},
     viewModel: DetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val item = state.item
+    val animationsEnabled = rememberAnimationsEnabled()
+    val dismissState = remember { ViewerDismissState() }
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    var infoVisible by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(mediaId) {
-        viewModel.load(mediaId)
+    LaunchedEffect(mediaId, viewerSequence) {
+        infoVisible = false
+        viewModel.load(mediaId, viewerSequence)
+    }
+    LaunchedEffect(downloadsEnabled) {
+        infoVisible = false
+        if (downloadsEnabled) {
+            dismissState.cancelAnimation()
+            dismissState.progress.snapTo(0f)
+        }
+    }
+    LaunchedEffect(
+        state.items,
+        state.item,
+        initialItem,
+        mediaId,
+        viewerSequence,
+        downloadsEnabled,
+    ) {
+        if (!downloadsEnabled) {
+            viewModel.setVisibleItems(emptyList())
+            return@LaunchedEffect
+        }
+        val visibleIds = viewerSequence.takeIf { it.isNotEmpty() }?.let {
+            viewerWindow(it, mediaId).toSet()
+        }
+        val stateMatchesCurrent = state.item?.id == mediaId || state.items.any { it.id == mediaId }
+        val candidates = state.items + listOfNotNull(state.item)
+        val visibleItems = if (stateMatchesCurrent) {
+            candidates
+                .filter { visibleIds == null || it.id in visibleIds }
+                .distinctBy { it.id }
+        } else {
+            initialItem?.takeIf {
+                it.id == mediaId && (visibleIds == null || it.id in visibleIds)
+            }?.let { listOf(it) }.orEmpty()
+        }
+        viewModel.setVisibleItems(visibleItems)
+    }
+    val seededItem = state.item?.takeIf { it.id == mediaId && !it.isPlaceholder }
+        ?: state.items.firstOrNull { it.id == mediaId && !it.isPlaceholder }
+        ?: initialItem?.takeIf { it.id == mediaId }
+        ?: state.item?.takeIf { it.id == mediaId }
+        ?: state.items.firstOrNull { it.id == mediaId }
+    val hasSequence = viewerSequence.contains(mediaId)
+    val sequenceWindow = if (hasSequence) viewerWindow(viewerSequence, mediaId) else null
+    val sequenceIndex = if (hasSequence) viewerSequence.indexOf(mediaId) else -1
+    val navigationPreviousId = if (hasSequence && sequenceIndex > 0) {
+        viewerSequence[sequenceIndex - 1]
+    } else {
+        state.previousId
+    }
+    val navigationNextId = if (hasSequence && sequenceIndex >= 0 && sequenceIndex < viewerSequence.lastIndex) {
+        viewerSequence[sequenceIndex + 1]
+    } else {
+        state.nextId
+    }
+    val viewerItems = state.items
+        .filter { sequenceWindow == null || it.id in sequenceWindow }
+        .toMutableList()
+    if (seededItem != null) {
+        val seededIndex = viewerItems.indexOfFirst { it.id == seededItem.id }
+        if (seededIndex >= 0) {
+            if (viewerItems[seededIndex].isPlaceholder && !seededItem.isPlaceholder) {
+                viewerItems[seededIndex] = seededItem
+            }
+        } else {
+            val nextIndex = navigationNextId?.let { id -> viewerItems.indexOfFirst { it.id == id } }
+                ?.takeIf { it >= 0 }
+            val previousIndex = navigationPreviousId?.let { id -> viewerItems.indexOfFirst { it.id == id } }
+            val insertionIndex = nextIndex ?: (previousIndex?.plus(1)) ?: viewerItems.size
+            viewerItems.add(insertionIndex.coerceIn(0, viewerItems.size), seededItem)
+        }
+    }
+    val currentItem = seededItem ?: viewerItems.firstOrNull { it.id == mediaId }
+    LaunchedEffect(currentItem) {
+        onCurrentItemChanged(currentItem)
+    }
+    val ambientColor = rememberAmbientColor(currentItem)
+
+    val requestBack: (Boolean) -> Unit = { sharedElement ->
+        infoVisible = false
+        dismissState.cancelAnimation()
+        dismissState.animationJob = scope.launch {
+            if (dismissState.progress.value > 0f) {
+                dismissState.progress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = floatMotionSpec(animationsEnabled),
+                )
+            }
+            currentCoroutineContext().ensureActive()
+            onDismiss(sharedElement)
+        }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.detail_title)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.Default.ArrowBack,
-                            contentDescription = stringResource(R.string.back),
+    // PredictiveBackHandler also receives ordinary back completion. Keeping one handler avoids
+    // competing callbacks while the info sheet is open and lets either gesture interrupt the other.
+    PredictiveBackHandler(enabled = true) { progress ->
+        if (!downloadsEnabled) {
+            // The overlay is still leaving; consume back instead of falling through to navigation.
+            try {
+                progress.collect { }
+            } catch (error: CancellationException) {
+                throw error
+            }
+        } else if (infoVisible) {
+            try {
+                progress.collect { }
+                infoVisible = false
+            } catch (error: CancellationException) {
+                throw error
+            }
+        } else {
+            var sawProgress = false
+            var ticked = false
+            try {
+                progress.collect { event ->
+                    sawProgress = true
+                    dismissState.cancelAnimation()
+                    dismissState.progress.snapTo(clamp01(event.progress))
+                    if (event.progress > 0.15f && !ticked) {
+                        ticked = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                }
+                if (sawProgress) {
+                    dismissState.animationJob = scope.launch {
+                        dismissState.progress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = floatMotionSpec(animationsEnabled),
                         )
+                        currentCoroutineContext().ensureActive()
+                        onDismiss(false)
+                    }
+                } else {
+                    requestBack(true)
+                }
+            } catch (error: CancellationException) {
+                dismissState.cancelAnimation()
+                dismissState.animationJob = scope.launch {
+                    dismissState.progress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = floatMotionSpec(animationsEnabled),
+                    )
+                }
+                throw error
+            }
+        }
+    }
+
+    MaterialTheme(colorScheme = darkColorScheme()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(downloadsEnabled) {
+                    if (!downloadsEnabled) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            do {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { if (it.pressed) it.consume() }
+                            } while (event.changes.any { it.pressed })
+                        }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-            )
-        },
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .padding(innerPadding)
-                .fillMaxSize(),
         ) {
-            if (!state.isOnline) {
-                OfflineBanner(
-                    title = stringResource(R.string.offline_title),
-                    message = stringResource(R.string.offline_message),
-                )
-            }
-
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
+                    .fillMaxSize()
+                    .background(ambientColor.copy(alpha = 1f - dismissState.progress.value)),
             ) {
                 when {
-                state.isLoading -> LoadingMessage(stringResource(R.string.loading_photo))
-                state.errorMessage != null -> StateMessage(
-                    icon = Icons.Default.Photo,
-                    title = stringResource(R.string.detail_error_title),
-                    message = state.errorMessage
-                        ?: stringResource(R.string.detail_error_message),
+                    state.errorMessage != null -> StateMessage(
+                        icon = Icons.Default.Photo,
+                        title = stringResource(R.string.detail_error_title),
+                        message = state.errorMessage
+                            ?: stringResource(R.string.detail_error_message),
+                    )
+                    currentItem == null && state.isLoading -> LoadingMessage(
+                        stringResource(R.string.loading_photo),
+                    )
+                    currentItem == null && state.items.isEmpty() -> StateMessage(
+                        icon = Icons.Default.Photo,
+                        title = stringResource(R.string.detail_not_found_title),
+                        message = stringResource(R.string.detail_not_found_message),
+                    )
+                    else -> PhotoViewer(
+                        mediaId = mediaId,
+                        stateItem = currentItem,
+                        items = viewerItems,
+                        previousId = navigationPreviousId,
+                        nextId = navigationNextId,
+                        sharedTransitionScope = sharedTransitionScope,
+                        dismissState = dismissState,
+                        animationsEnabled = animationsEnabled,
+                        sharedElementEnabled = sharedElementEnabled,
+                        sharedElementVisible = sharedElementVisible,
+                        interactive = downloadsEnabled,
+                        onSelectMedia = { item ->
+                            infoVisible = false
+                            viewModel.load(item.id, viewerSequence)
+                            onCurrentMediaChanged(item.id)
+                            onCurrentItemChanged(item)
+                        },
+                        onDismiss = onDismiss,
+                        onShowInfo = {
+                            if (currentItem != null && !currentItem.isPlaceholder) infoVisible = true
+                        },
+                    )
+                }
+
+                TopAppBar(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .alpha((1f - dismissState.progress.value).coerceIn(0f, 1f)),
+                    title = {
+                        Text(
+                            text = currentItem?.let {
+                                DateFormat.getDateTimeInstance().format(Date(it.takenAt))
+                            } ?: stringResource(R.string.detail_title),
+                            color = Color.White,
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = { requestBack(true) }, enabled = downloadsEnabled) {
+                            Icon(
+                                imageVector = Icons.Default.ArrowBack,
+                                contentDescription = stringResource(R.string.back),
+                                tint = Color.White,
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            enabled = currentItem != null && !currentItem.isPlaceholder &&
+                                downloadsEnabled,
+                            onClick = { infoVisible = true },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Info,
+                                contentDescription = stringResource(R.string.info_title),
+                                tint = Color.White,
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        titleContentColor = Color.White,
+                        navigationIconContentColor = Color.White,
+                        actionIconContentColor = Color.White,
+                    ),
                 )
-                item == null -> StateMessage(
-                    icon = Icons.Default.Photo,
-                    title = stringResource(R.string.detail_not_found_title),
-                    message = stringResource(R.string.detail_not_found_message),
-                )
-                else -> DetailContent(
-                    item = item,
-                    sharedTransitionScope = sharedTransitionScope,
-                    animatedVisibilityScope = animatedVisibilityScope,
-                )
+
+                if (!state.isOnline) {
+                    OfflineBanner(
+                        title = stringResource(R.string.offline_title),
+                        message = stringResource(R.string.offline_message),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 64.dp),
+                    )
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun DetailContent(
-    item: MediaItem,
-    sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
-) {
-    val sharedModifier = with(sharedTransitionScope) {
-        Modifier.sharedElement(
-            rememberSharedContentState(key = "media-${item.id}"),
-            animatedVisibilityScope,
-        )
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        MediaImage(
-            item = item,
-            modifier = sharedModifier
-                .fillMaxWidth()
-                .weight(1f)
-                .clip(MaterialTheme.shapes.large),
-            contentScale = ContentScale.Fit,
-            contentDescription = stringResource(R.string.photo_thumbnail),
-        )
-        Text(
-            text = DateFormat.getDateTimeInstance().format(Date(item.takenAt)),
-            style = MaterialTheme.typography.titleMedium,
-        )
-        Text(
-            text = stringResource(
-                R.string.detail_metadata,
-                item.width,
-                item.height,
-                formatBytes(item.byteCount),
-            ),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (item.caption.isNotBlank()) {
-            Text(
-                text = item.caption,
-                style = MaterialTheme.typography.bodyLarge,
-            )
-        }
-        if (item.albumId != 0L) {
-            Text(
-                text = stringResource(R.string.detail_album, item.albumId),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            InfoSheet(
+                item = currentItem,
+                visible = infoVisible && downloadsEnabled && currentItem?.isPlaceholder == false,
+                animationsEnabled = animationsEnabled,
+                onDismiss = { infoVisible = false },
             )
         }
     }
-}
-
-private fun formatBytes(bytes: Long): String {
-    if (bytes <= 0) return "0 B"
-    val units = arrayOf("B", "KB", "MB", "GB")
-    var value = bytes.toDouble()
-    var unit = 0
-    while (value >= 1024 && unit < units.lastIndex) {
-        value /= 1024
-        unit += 1
-    }
-    return "%.1f %s".format(value, units[unit])
 }
