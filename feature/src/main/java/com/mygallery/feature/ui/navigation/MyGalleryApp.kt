@@ -36,7 +36,7 @@ fun MyGalleryApp() {
                     LoginScreen()
                 }
                 composable<GalleryRoute> {
-                    com.mygallery.feature.ui.gallery.GalleryScreen(
+                    AdaptiveGalleryNavigation(
                         sharedTransitionScope = this@SharedTransitionLayout,
                     )
                 }

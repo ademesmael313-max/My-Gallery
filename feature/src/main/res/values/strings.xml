@@ -58,7 +58,16 @@
     <string name="sync_in_progress_message">Indexing photos and image documents in the background.</string>
     <string name="sync_error_title">Channel sync needs attention</string>
     <string name="sync_error_message">Cached photos remain available. Retry to resume from the saved cursor.</string>
+    <string name="tab_photos">Photos</string>
+    <string name="tab_search">Search</string>
+    <string name="tab_albums">Albums</string>
+    <string name="tab_library">Library</string>
+    <string name="tab_photos_description">Your private photo timeline.</string>
+    <string name="tab_search_description">Search your private photo collection.</string>
+    <string name="tab_albums_description">Browse photos grouped into albums.</string>
+    <string name="tab_library_description">Access your saved media and collections.</string>
     <string name="selection_selected">%1$d selected</string>
+    <string name="selection_clear">Clear</string>
     <string name="selection_done">Finish selection</string>
     <string name="photo_full">Full photo</string>
     <string name="info_title">Photo information</string>

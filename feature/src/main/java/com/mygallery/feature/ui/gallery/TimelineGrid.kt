@@ -30,10 +30,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.stickyHeader
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -104,6 +102,7 @@ fun TimelineGrid(
     onOpenMedia: (MediaItem, List<String>) -> Unit,
     onVisibleItemsChanged: (List<MediaItem>) -> Unit,
     metadata: List<TimelineMetadata>,
+    selection: GallerySelectionState,
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -137,9 +136,8 @@ fun TimelineGrid(
         timelineMetadata.mapIndexed { index, item -> item.id to index }.toMap()
     }
 
-    var selectionActive by remember { mutableStateOf(false) }
-    var selectionAdd by remember { mutableStateOf(true) }
-    val selectedIds = remember { mutableStateMapOf<String, Boolean>() }
+    val selectionActive = selection.active
+    val selectionAdd = selection.add
     val tileBounds = remember { mutableStateMapOf<String, Rect?>() }
     var gridCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var autoScrollJob by remember { mutableStateOf<Job?>(null) }
@@ -148,8 +146,16 @@ fun TimelineGrid(
     var scrubbing by remember { mutableStateOf(false) }
     var scrubDate by remember { mutableStateOf(0L) }
 
+    LaunchedEffect(selection.active) {
+        if (!selection.active) {
+            autoScrollJob?.cancel()
+            autoScrollJob = null
+            autoScrollDirection = 0
+        }
+    }
+
     fun selectDuringDrag(itemId: String, add: Boolean) {
-        if (add) selectedIds[itemId] = true else selectedIds.remove(itemId)
+        selection.setSelected(itemId, add)
     }
 
     fun selectAt(position: Offset, add: Boolean) {
@@ -348,23 +354,17 @@ fun TimelineGrid(
                                             sharedElementVisible = item.id != focusedMediaId ||
                                                 !viewerSharedVisible,
                                             sharedTransitionPending = sharedTransitionPending,
-                                            selected = selectedIds.containsKey(item.id),
+                                            selected = selection.isSelected(item.id),
                                             selectionActive = selectionActive,
                                             onOpen = { onOpenMedia(item, viewerSequence) },
                                             onLongPress = { media ->
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                val wasSelected = selectedIds.containsKey(media.id)
-                                                selectionAdd = !wasSelected
-                                                if (wasSelected) selectedIds.remove(media.id)
-                                                else selectedIds[media.id] = true
-                                                selectionActive = true
+                                                if (!media.isPlaceholder) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    selection.toggleFromLongPress(media)
+                                                }
                                             },
                                             onToggleSelection = { mediaId ->
-                                                if (selectedIds.containsKey(mediaId)) {
-                                                    selectedIds.remove(mediaId)
-                                                } else {
-                                                    selectedIds[mediaId] = true
-                                                }
+                                                if (!item.isPlaceholder) selection.toggle(mediaId)
                                             },
                                             onBoundsChanged = { id, bounds ->
                                                 if (bounds == null) tileBounds.remove(id)
@@ -377,33 +377,6 @@ fun TimelineGrid(
                                 }
                             }
                         }
-                    }
-                }
-            }
-
-            if (selectionActive) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .padding(end = 36.dp)
-                        .background(MaterialTheme.colorScheme.primaryContainer)
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.selection_selected, selectedIds.size),
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(
-                        onClick = {
-                            selectedIds.clear()
-                            selectionActive = false
-                            autoScrollJob?.cancel()
-                        },
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.selection_done))
                     }
                 }
             }
