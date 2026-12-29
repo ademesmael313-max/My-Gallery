@@ -65,6 +65,7 @@ fun DetailScreen(
     sharedElementEnabled: Boolean = true,
     sharedElementVisible: Boolean = true,
     downloadsEnabled: Boolean = true,
+    includeLocked: Boolean = false,
     onDismiss: (Boolean) -> Unit,
     onCurrentMediaChanged: (String) -> Unit,
     onCurrentItemChanged: (MediaItem?) -> Unit = {},
@@ -77,9 +78,9 @@ fun DetailScreen(
     val haptic = LocalHapticFeedback.current
     var infoVisible by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(mediaId, viewerSequence) {
+    LaunchedEffect(mediaId, viewerSequence, includeLocked) {
         infoVisible = false
-        viewModel.load(mediaId, viewerSequence)
+        viewModel.load(mediaId, viewerSequence, includeLocked)
     }
     LaunchedEffect(downloadsEnabled) {
         infoVisible = false
@@ -95,6 +96,7 @@ fun DetailScreen(
         mediaId,
         viewerSequence,
         downloadsEnabled,
+        includeLocked,
     ) {
         if (!downloadsEnabled) {
             viewModel.setVisibleItems(emptyList())
@@ -104,23 +106,31 @@ fun DetailScreen(
             viewerWindow(it, mediaId).toSet()
         }
         val stateMatchesCurrent = state.item?.id == mediaId || state.items.any { it.id == mediaId }
-        val candidates = state.items + listOfNotNull(state.item)
+        val candidates = (state.items + listOfNotNull(state.item))
+            .filter { includeLocked || !it.isLocked }
         val visibleItems = if (stateMatchesCurrent) {
             candidates
                 .filter { visibleIds == null || it.id in visibleIds }
                 .distinctBy { it.id }
         } else {
             initialItem?.takeIf {
-                it.id == mediaId && (visibleIds == null || it.id in visibleIds)
+                it.id == mediaId && (includeLocked || !it.isLocked) &&
+                    (visibleIds == null || it.id in visibleIds)
             }?.let { listOf(it) }.orEmpty()
         }
         viewModel.setVisibleItems(visibleItems)
     }
-    val seededItem = state.item?.takeIf { it.id == mediaId && !it.isPlaceholder }
-        ?: state.items.firstOrNull { it.id == mediaId && !it.isPlaceholder }
-        ?: initialItem?.takeIf { it.id == mediaId }
-        ?: state.item?.takeIf { it.id == mediaId }
-        ?: state.items.firstOrNull { it.id == mediaId }
+    val seededItem = state.item?.takeIf {
+        it.id == mediaId && !it.isPlaceholder && (includeLocked || !it.isLocked)
+    } ?: state.items.firstOrNull {
+        it.id == mediaId && !it.isPlaceholder && (includeLocked || !it.isLocked)
+    } ?: initialItem?.takeIf {
+        it.id == mediaId && (includeLocked || !it.isLocked)
+    } ?: state.item?.takeIf {
+        it.id == mediaId && (includeLocked || !it.isLocked)
+    } ?: state.items.firstOrNull {
+        it.id == mediaId && (includeLocked || !it.isLocked)
+    }
     val hasSequence = viewerSequence.contains(mediaId)
     val sequenceWindow = if (hasSequence) viewerWindow(viewerSequence, mediaId) else null
     val sequenceIndex = if (hasSequence) viewerSequence.indexOf(mediaId) else -1
@@ -135,7 +145,7 @@ fun DetailScreen(
         state.nextId
     }
     val viewerItems = state.items
-        .filter { sequenceWindow == null || it.id in sequenceWindow }
+        .filter { (includeLocked || !it.isLocked) && (sequenceWindow == null || it.id in sequenceWindow) }
         .toMutableList()
     if (seededItem != null) {
         val seededIndex = viewerItems.indexOfFirst { it.id == seededItem.id }
@@ -278,7 +288,7 @@ fun DetailScreen(
                         interactive = downloadsEnabled,
                         onSelectMedia = { item ->
                             infoVisible = false
-                            viewModel.load(item.id, viewerSequence)
+                            viewModel.load(item.id, viewerSequence, includeLocked)
                             onCurrentMediaChanged(item.id)
                             onCurrentItemChanged(item)
                         },

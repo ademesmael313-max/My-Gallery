@@ -3,6 +3,8 @@ package com.mygallery.tdlib
 import com.mygallery.core.domain.DownloadState
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TdlibMessageMapperTest {
@@ -57,6 +59,7 @@ class TdlibMessageMapperTest {
         assertEquals(160, item.thumbnailWidth)
         assertEquals("bWluaQ==", item.minithumbnail)
         assertEquals(20, item.minithumbnailWidth)
+        assertTrue(item.isCompressedPhoto)
     }
 
     @Test
@@ -71,6 +74,7 @@ class TdlibMessageMapperTest {
                 "@type": "messageDocument",
                 "document": {
                   "mime_type": "image/png",
+                  "file_name": "original.png",
                   "minithumbnail": {"width": 20, "height": 10, "data": "bWluaQ=="},
                   "thumbnail": {
                     "width": 320,
@@ -101,5 +105,7 @@ class TdlibMessageMapperTest {
         assertEquals(DownloadState.NOT_DOWNLOADED, item.downloadState)
         assertEquals(320, item.thumbnailWidth)
         assertEquals(200, item.thumbnailHeight)
+        assertEquals("original.png", item.fileName)
+        assertFalse(item.isCompressedPhoto)
     }
 }

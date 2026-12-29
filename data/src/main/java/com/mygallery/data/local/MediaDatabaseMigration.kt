@@ -95,3 +95,123 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
         )
     }
 }
+
+/** Phase 5 library metadata and verified device-backup records. */
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        // Rebuild rather than only ADD COLUMN: v3 databases created by Room and databases
+        // upgraded through 2→3 can differ in SQL defaults. The canonical v4 table gives both
+        // histories the same schema while preserving every existing media row.
+        database.execSQL(
+            """
+            CREATE TABLE `media_items_v4` (
+                `id` TEXT NOT NULL,
+                `chat_id` INTEGER NOT NULL,
+                `message_id` INTEGER NOT NULL,
+                `taken_at` INTEGER NOT NULL,
+                `width` INTEGER NOT NULL,
+                `height` INTEGER NOT NULL,
+                `local_path` TEXT,
+                `remote_file_id` TEXT NOT NULL,
+                `tdlib_file_id` INTEGER NOT NULL,
+                `mime_type` TEXT NOT NULL,
+                `byte_count` INTEGER NOT NULL,
+                `kind` TEXT NOT NULL,
+                `download_state` TEXT NOT NULL,
+                `caption` TEXT NOT NULL,
+                `album_id` INTEGER NOT NULL,
+                `edit_date` INTEGER NOT NULL,
+                `minithumbnail` TEXT NOT NULL DEFAULT '',
+                `minithumbnail_width` INTEGER NOT NULL DEFAULT 0,
+                `minithumbnail_height` INTEGER NOT NULL DEFAULT 0,
+                `thumbnail_path` TEXT,
+                `thumbnail_remote_file_id` TEXT NOT NULL DEFAULT '',
+                `thumbnail_file_id` INTEGER NOT NULL DEFAULT 0,
+                `thumbnail_width` INTEGER NOT NULL DEFAULT 0,
+                `thumbnail_height` INTEGER NOT NULL DEFAULT 0,
+                `thumbnail_download_state` TEXT NOT NULL DEFAULT 'NOT_DOWNLOADED',
+                `file_name` TEXT NOT NULL DEFAULT '',
+                `is_compressed_photo` INTEGER NOT NULL DEFAULT 0,
+                `is_favorite` INTEGER NOT NULL DEFAULT 0,
+                `is_locked` INTEGER NOT NULL DEFAULT 0,
+                `trashed_at` INTEGER NOT NULL DEFAULT 0,
+                `is_local_copy` INTEGER NOT NULL DEFAULT 0,
+                `smart_labels` TEXT NOT NULL DEFAULT '',
+                `smart_text` TEXT NOT NULL DEFAULT '',
+                `smart_indexed_at` INTEGER NOT NULL DEFAULT 0,
+                `smart_status` TEXT NOT NULL DEFAULT 'PENDING',
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent(),
+        )
+        database.execSQL(
+            """
+            INSERT INTO `media_items_v4` (
+                `id`, `chat_id`, `message_id`, `taken_at`, `width`, `height`,
+                `local_path`, `remote_file_id`, `tdlib_file_id`, `mime_type`,
+                `byte_count`, `kind`, `download_state`, `caption`, `album_id`, `edit_date`,
+                `minithumbnail`, `minithumbnail_width`, `minithumbnail_height`,
+                `thumbnail_path`, `thumbnail_remote_file_id`, `thumbnail_file_id`,
+                `thumbnail_width`, `thumbnail_height`, `thumbnail_download_state`
+            )
+            SELECT
+                `id`, `chat_id`, `message_id`, `taken_at`, `width`, `height`,
+                `local_path`, `remote_file_id`, `tdlib_file_id`, `mime_type`,
+                `byte_count`, `kind`, `download_state`, `caption`, `album_id`, `edit_date`,
+                `minithumbnail`, `minithumbnail_width`, `minithumbnail_height`,
+                `thumbnail_path`, `thumbnail_remote_file_id`, `thumbnail_file_id`,
+                `thumbnail_width`, `thumbnail_height`, `thumbnail_download_state`
+            FROM `media_items`
+            """.trimIndent(),
+        )
+        database.execSQL("DROP TABLE `media_items`")
+        database.execSQL("ALTER TABLE `media_items_v4` RENAME TO `media_items`")
+        database.execSQL("CREATE INDEX `index_media_items_taken_at` ON `media_items` (`taken_at`)")
+        database.execSQL(
+            "CREATE UNIQUE INDEX `index_media_items_chat_id_message_id` " +
+                "ON `media_items` (`chat_id`, `message_id`)",
+        )
+        database.execSQL(
+            "CREATE INDEX `index_media_items_remote_file_id` ON `media_items` (`remote_file_id`)",
+        )
+        database.execSQL(
+            "CREATE INDEX `index_media_items_thumbnail_file_id` " +
+                "ON `media_items` (`thumbnail_file_id`)",
+        )
+        database.execSQL(
+            "CREATE INDEX `index_media_items_thumbnail_remote_file_id` " +
+                "ON `media_items` (`thumbnail_remote_file_id`)",
+        )
+        database.execSQL(
+            "CREATE INDEX `index_media_items_album_id` ON `media_items` (`album_id`)",
+        )
+        database.execSQL(
+            """
+            CREATE TABLE `backup_items` (
+                `id` TEXT NOT NULL,
+                `source_uri` TEXT NOT NULL,
+                `source_path` TEXT,
+                `staged_path` TEXT,
+                `file_name` TEXT NOT NULL,
+                `content_hash` TEXT NOT NULL,
+                `state` TEXT NOT NULL,
+                `progress` INTEGER NOT NULL,
+                `error_message` TEXT,
+                `remote_message_id` INTEGER NOT NULL,
+                `remote_file_id` TEXT NOT NULL,
+                `created_at` INTEGER NOT NULL,
+                `updated_at` INTEGER NOT NULL,
+                `verified_at` INTEGER NOT NULL,
+                `source_deleted_at` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent(),
+        )
+        database.execSQL(
+            "CREATE INDEX `index_backup_items_content_hash` ON `backup_items` (`content_hash`)",
+        )
+        database.execSQL(
+            "CREATE UNIQUE INDEX `index_backup_items_source_uri` ON `backup_items` (`source_uri`)",
+        )
+    }
+}

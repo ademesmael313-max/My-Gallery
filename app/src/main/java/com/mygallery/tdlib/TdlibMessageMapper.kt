@@ -62,6 +62,8 @@ internal object TdlibMessageMapper {
                 else -> DownloadState.NOT_DOWNLOADED
             },
             caption = caption,
+            fileName = media.fileName,
+            isCompressedPhoto = content.optString("@type", "") == "messagePhoto",
             albumId = message.optLong("media_album_id", 0L),
             editDate = message.optLong("edit_date", 0L) * 1_000L,
             minithumbnail = mini?.optString("data", "").orEmpty(),
@@ -134,6 +136,7 @@ internal object TdlibMessageMapper {
             width = thumbnail?.optInt("width", 0) ?: 0,
             height = thumbnail?.optInt("height", 0) ?: 0,
             mimeType = mimeType,
+            fileName = document.optString("file_name", "").orEmpty(),
             minithumbnail = document.optJSONObject("minithumbnail"),
             thumbnail = thumbnailFile?.let { file ->
                 ThumbnailSource(
@@ -164,6 +167,7 @@ internal object TdlibMessageMapper {
         val width: Int,
         val height: Int,
         val mimeType: String,
+        val fileName: String = "",
         val minithumbnail: JSONObject? = null,
         val thumbnail: ThumbnailSource? = null,
     )

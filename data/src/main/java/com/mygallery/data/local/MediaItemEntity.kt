@@ -36,16 +36,29 @@ data class MediaItemEntity(
     val caption: String = "",
     @ColumnInfo(name = "album_id") val albumId: Long = 0,
     @ColumnInfo(name = "edit_date") val editDate: Long = 0,
-    val minithumbnail: String = "",
-    @ColumnInfo(name = "minithumbnail_width") val minithumbnailWidth: Int = 0,
-    @ColumnInfo(name = "minithumbnail_height") val minithumbnailHeight: Int = 0,
+    @ColumnInfo(defaultValue = "''") val minithumbnail: String = "",
+    @ColumnInfo(name = "minithumbnail_width", defaultValue = "0") val minithumbnailWidth: Int = 0,
+    @ColumnInfo(name = "minithumbnail_height", defaultValue = "0") val minithumbnailHeight: Int = 0,
     @ColumnInfo(name = "thumbnail_path") val thumbnailPath: String? = null,
-    @ColumnInfo(name = "thumbnail_remote_file_id") val thumbnailRemoteFileId: String = "",
-    @ColumnInfo(name = "thumbnail_file_id") val thumbnailFileId: Int = 0,
-    @ColumnInfo(name = "thumbnail_width") val thumbnailWidth: Int = 0,
-    @ColumnInfo(name = "thumbnail_height") val thumbnailHeight: Int = 0,
-    @ColumnInfo(name = "thumbnail_download_state")
+    @ColumnInfo(name = "thumbnail_remote_file_id", defaultValue = "''")
+    val thumbnailRemoteFileId: String = "",
+    @ColumnInfo(name = "thumbnail_file_id", defaultValue = "0") val thumbnailFileId: Int = 0,
+    @ColumnInfo(name = "thumbnail_width", defaultValue = "0") val thumbnailWidth: Int = 0,
+    @ColumnInfo(name = "thumbnail_height", defaultValue = "0") val thumbnailHeight: Int = 0,
+    @ColumnInfo(name = "thumbnail_download_state", defaultValue = "'NOT_DOWNLOADED'")
     val thumbnailDownloadState: DownloadState = DownloadState.NOT_DOWNLOADED,
+    @ColumnInfo(name = "file_name", defaultValue = "''") val fileName: String = "",
+    @ColumnInfo(name = "is_compressed_photo", defaultValue = "0")
+    val isCompressedPhoto: Boolean = false,
+    @ColumnInfo(name = "is_favorite", defaultValue = "0") val isFavorite: Boolean = false,
+    @ColumnInfo(name = "is_locked", defaultValue = "0") val isLocked: Boolean = false,
+    @ColumnInfo(name = "trashed_at", defaultValue = "0") val trashedAt: Long = 0L,
+    @ColumnInfo(name = "is_local_copy", defaultValue = "0") val isLocalCopy: Boolean = false,
+    /** Newline-separated labels keep the data module independent of a JSON library. */
+    @ColumnInfo(name = "smart_labels", defaultValue = "''") val smartLabels: String = "",
+    @ColumnInfo(name = "smart_text", defaultValue = "''") val smartText: String = "",
+    @ColumnInfo(name = "smart_indexed_at", defaultValue = "0") val smartIndexedAt: Long = 0L,
+    @ColumnInfo(name = "smart_status", defaultValue = "'PENDING'") val smartStatus: String = "PENDING",
 )
 
 fun MediaItemEntity.toMediaItem(): MediaItem = MediaItem(
@@ -74,6 +87,54 @@ fun MediaItemEntity.toMediaItem(): MediaItem = MediaItem(
     thumbnailWidth = thumbnailWidth,
     thumbnailHeight = thumbnailHeight,
     thumbnailDownloadState = thumbnailDownloadState,
+    fileName = fileName,
+    isCompressedPhoto = isCompressedPhoto,
+    isFavorite = isFavorite,
+    isLocked = isLocked,
+    trashedAt = trashedAt,
+    isLocalCopy = isLocalCopy,
+    smartLabels = smartLabels.split('\n').map { it.trim() }.filter { it.isNotEmpty() },
+    smartText = smartText,
+    smartIndexedAt = smartIndexedAt,
+    smartStatus = smartStatus,
+)
+
+fun MediaItem.toEntity(): MediaItemEntity = MediaItemEntity(
+    id = id,
+    chatId = chatId,
+    messageId = messageId,
+    takenAt = takenAt,
+    width = width,
+    height = height,
+    localPath = localPath,
+    remoteFileId = remoteFileId,
+    tdlibFileId = tdlibFileId,
+    mimeType = mimeType,
+    byteCount = byteCount,
+    kind = kind,
+    downloadState = downloadState,
+    caption = caption,
+    albumId = albumId,
+    editDate = editDate,
+    minithumbnail = minithumbnail,
+    minithumbnailWidth = minithumbnailWidth,
+    minithumbnailHeight = minithumbnailHeight,
+    thumbnailPath = thumbnailPath,
+    thumbnailRemoteFileId = thumbnailRemoteFileId,
+    thumbnailFileId = thumbnailFileId,
+    thumbnailWidth = thumbnailWidth,
+    thumbnailHeight = thumbnailHeight,
+    thumbnailDownloadState = thumbnailDownloadState,
+    fileName = fileName,
+    isCompressedPhoto = isCompressedPhoto,
+    isFavorite = isFavorite,
+    isLocked = isLocked,
+    trashedAt = trashedAt,
+    isLocalCopy = isLocalCopy,
+    smartLabels = smartLabels.joinToString("\n"),
+    smartText = smartText,
+    smartIndexedAt = smartIndexedAt,
+    smartStatus = smartStatus,
 )
 
 /** Preserve each cached source independently when a fresh TDLib message is indexed. */
@@ -91,6 +152,7 @@ internal fun MediaItemEntity.withPreservedDownload(previous: MediaItemEntity?): 
         effectiveRemoteFileId.toLongOrNull() == null
     val sameFullFile = sameNativeFile || sameRemoteFile || legacyNumericRemoteId
     val fullFileChanged = hasIncomingFullIdentity && !sameFullFile
+    val resetSmartIndex = fullFileChanged
     val hasIncomingThumbnailIdentity = thumbnailFileId != 0 || thumbnailRemoteFileId.isNotEmpty()
     val effectiveThumbnailFileId = if (hasIncomingThumbnailIdentity || fullFileChanged) {
         thumbnailFileId
@@ -133,5 +195,27 @@ internal fun MediaItemEntity.withPreservedDownload(previous: MediaItemEntity?): 
         thumbnailHeight = if (thumbnailHeight == 0) previous.thumbnailHeight else thumbnailHeight,
         thumbnailFileId = effectiveThumbnailFileId,
         thumbnailRemoteFileId = effectiveThumbnailRemoteId,
+        fileName = if (resetSmartIndex) fileName else fileName.ifEmpty { previous.fileName },
+        // Library decisions and on-device indexes belong to the local user, not TDLib updates.
+        isFavorite = previous.isFavorite,
+        isLocked = previous.isLocked,
+        trashedAt = previous.trashedAt,
+        isLocalCopy = isLocalCopy || previous.isLocalCopy,
+        smartLabels = if (smartStatus == "PENDING" && !resetSmartIndex) {
+            previous.smartLabels
+        } else {
+            smartLabels
+        },
+        smartText = if (smartStatus == "PENDING" && !resetSmartIndex) previous.smartText else smartText,
+        smartIndexedAt = if (smartStatus == "PENDING" && !resetSmartIndex) {
+            previous.smartIndexedAt
+        } else {
+            smartIndexedAt
+        },
+        smartStatus = if (smartStatus == "PENDING" && !resetSmartIndex) {
+            previous.smartStatus
+        } else {
+            smartStatus
+        },
     )
 }

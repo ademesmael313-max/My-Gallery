@@ -73,6 +73,32 @@ interface TdlibController {
         // Optional for lightweight test doubles; AndroidTdlibController implements the policy.
     }
 
+    /** True only when the resolved channel explicitly allows document posts. */
+    suspend fun canPostDocuments(): Boolean = false
+
+    /** Uploads an original local file as a document and verifies its remote identity. */
+    suspend fun uploadDocument(
+        path: String,
+        fileName: String,
+        mimeType: String,
+        onProgress: suspend (Int) -> Unit = {},
+        onMessageSent: suspend (Long) -> Unit = {},
+    ): UploadedDocument = throw UnsupportedOperationException("Channel upload is not available.")
+
+    /** Re-checks a previously sent message without uploading the local file again. */
+    suspend fun verifyDocument(messageId: Long, expectedSize: Long): UploadedDocument =
+        throw UnsupportedOperationException("Document verification is not available.")
+
+    /** Deletes channel messages only after the caller has enforced the trash recovery window. */
+    suspend fun deleteChannelMessages(chatId: Long, messageIds: List<Long>) {
+        throw UnsupportedOperationException("Channel deletion is not available.")
+    }
+
+    /** Downloads an original file and returns its local path, or null when no native file exists. */
+    suspend fun downloadOriginal(fileId: Int): String? {
+        throw UnsupportedOperationException("TDLib download is not available.")
+    }
+
     /** Logs out of TDLib and clears the local gallery and synchronization cache. */
     fun logout()
 

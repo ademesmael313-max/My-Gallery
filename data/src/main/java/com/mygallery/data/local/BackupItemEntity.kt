@@ -1,0 +1,51 @@
+package com.mygallery.data.local
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+import com.mygallery.core.backup.BackupItem
+import com.mygallery.core.backup.BackupState
+
+@Entity(
+    tableName = "backup_items",
+    indices = [
+        Index(value = ["content_hash"]),
+        Index(value = ["source_uri"], unique = true),
+    ],
+)
+data class BackupItemEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "source_uri") val sourceUri: String,
+    @ColumnInfo(name = "source_path") val sourcePath: String?,
+    @ColumnInfo(name = "staged_path") val stagedPath: String?,
+    @ColumnInfo(name = "file_name") val fileName: String,
+    @ColumnInfo(name = "content_hash") val contentHash: String = "",
+    val state: String = BackupState.PENDING.name,
+    val progress: Int = 0,
+    @ColumnInfo(name = "error_message") val errorMessage: String? = null,
+    @ColumnInfo(name = "remote_message_id") val remoteMessageId: Long = 0L,
+    @ColumnInfo(name = "remote_file_id") val remoteFileId: String = "",
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
+    @ColumnInfo(name = "verified_at") val verifiedAt: Long = 0L,
+    @ColumnInfo(name = "source_deleted_at") val sourceDeletedAt: Long = 0L,
+)
+
+fun BackupItemEntity.toBackupItem(): BackupItem = BackupItem(
+    id = id,
+    sourceUri = sourceUri,
+    sourcePath = sourcePath,
+    stagedPath = stagedPath,
+    fileName = fileName,
+    contentHash = contentHash,
+    state = BackupState.valueOf(state),
+    progress = progress,
+    errorMessage = errorMessage,
+    remoteMessageId = remoteMessageId,
+    remoteFileId = remoteFileId,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+    verifiedAt = verifiedAt,
+    sourceDeletedAt = sourceDeletedAt,
+)

@@ -3,6 +3,7 @@ package com.mygallery.tdlib
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.os.Build
+import com.mygallery.backup.Phase5WorkScheduler
 import com.mygallery.core.domain.DownloadState
 import com.mygallery.core.tdlib.ChannelSyncState
 import com.mygallery.core.tdlib.ChannelSyncStatus
@@ -12,6 +13,7 @@ import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.TdlibState
 import com.mygallery.core.tdlib.TdlibStatus
 import com.mygallery.core.tdlib.VisibleMediaDownload
+import com.mygallery.core.tdlib.UploadedDocument
 import com.mygallery.core.tdlib.fullDownloadPriority
 import com.mygallery.core.tdlib.offscreenFileIds
 import com.mygallery.core.tdlib.thumbnailDownloadPriority
@@ -54,6 +56,7 @@ class AndroidTdlibController @Inject constructor(
     @ApplicationContext private val context: Context,
     private val config: TdlibConfig,
     private val mediaDao: MediaDao,
+    private val phase5WorkScheduler: Phase5WorkScheduler,
 ) : TdlibController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = AtomicBoolean(false)
@@ -428,6 +431,192 @@ class AndroidTdlibController @Inject constructor(
         )
     }
 
+    override suspend fun canPostDocuments(): Boolean {
+        val id = requireClient()
+        val chatId = channelId ?: return false
+        val chat = request(id, JSONObject().put("@type", "getChat").put("chat_id", chatId))
+        return chat.optJSONObject("permissions")
+            ?.optBoolean("can_send_documents", false) == true
+    }
+
+    override suspend fun uploadDocument(
+        path: String,
+        fileName: String,
+        mimeType: String,
+        onProgress: suspend (Int) -> Unit,
+        onMessageSent: suspend (Long) -> Unit,
+    ): UploadedDocument {
+        val source = File(path)
+        if (!source.isFile || source.length() <= 0L) {
+            throw IllegalArgumentException("The selected photo is not a readable file.")
+        }
+        val id = requireClient()
+        val chatId = channelId
+            ?: throw IllegalStateException("Resolve the channel before starting a backup.")
+        val chat = request(id, JSONObject().put("@type", "getChat").put("chat_id", chatId))
+        val canPost = chat.optJSONObject("permissions")
+            ?.optBoolean("can_send_documents", false) == true
+        if (!canPost) {
+            throw SecurityException("This channel does not grant document posting permission.")
+        }
+
+        // v1.8.72 wraps inputFileLocal in inputDocument; using the older direct form silently
+        // produces an invalid request. A null thumbnail and disabled type detection keep this an
+        // original document upload rather than Telegram's compressed messagePhoto representation.
+        val inputDocument = JSONObject()
+            .put("@type", "inputDocument")
+            .put(
+                "document",
+                JSONObject().put("@type", "inputFileLocal").put("path", source.absolutePath),
+            )
+            .put("thumbnail", JSONObject.NULL)
+            .put("disable_content_type_detection", true)
+        val content = JSONObject()
+            .put("@type", "inputMessageDocument")
+            .put("document", inputDocument)
+            .put(
+                "caption",
+                JSONObject()
+                    .put("@type", "formattedText")
+                    .put("text", fileName.ifBlank { source.name })
+                    .put("entities", org.json.JSONArray()),
+            )
+        val response = request(
+            id,
+            JSONObject()
+                .put("@type", "sendMessage")
+                .put("chat_id", chatId)
+                .put("topic_id", JSONObject.NULL)
+                .put("reply_to", JSONObject.NULL)
+                .put("options", JSONObject.NULL)
+                .put("reply_markup", JSONObject.NULL)
+                .put("input_message_content", content),
+        )
+        val messageId = response.optLong("id", 0L)
+        if (messageId == 0L) throw IllegalStateException("TDLib did not return an uploaded message ID.")
+        onMessageSent(messageId)
+        return awaitVerifiedDocument(id, chatId, messageId, source.length(), mimeType, onProgress)
+    }
+
+    override suspend fun verifyDocument(messageId: Long, expectedSize: Long): UploadedDocument {
+        val id = requireClient()
+        val chatId = channelId
+            ?: throw IllegalStateException("Resolve the channel before verifying a document.")
+        return awaitVerifiedDocument(id, chatId, messageId, expectedSize, "", {})
+    }
+
+    private suspend fun awaitVerifiedDocument(
+        id: Int,
+        chatId: Long,
+        messageId: Long,
+        expectedSize: Long,
+        mimeType: String,
+        onProgress: suspend (Int) -> Unit,
+    ): UploadedDocument {
+        require(expectedSize > 0L) { "A positive source size is required for verification." }
+        val deadline = System.currentTimeMillis() + 120_000L
+        while (System.currentTimeMillis() < deadline) {
+            val message = request(
+                id,
+                JSONObject()
+                    .put("@type", "getMessage")
+                    .put("chat_id", chatId)
+                    .put("message_id", messageId),
+            )
+            val sendingState = message.optJSONObject("sending_state")?.optString("@type", "")
+            if (sendingState == "messageSendingStateFailed") {
+                throw IllegalStateException("TDLib could not send the document.")
+            }
+            val file = message.optJSONObject("content")
+                ?.optJSONObject("document")
+                ?.optJSONObject("document")
+            val remote = file?.optJSONObject("remote")
+            val remoteId = remote?.optString("unique_id", "").orEmpty()
+            val remoteComplete = remote?.optBoolean("is_uploading_completed", false) == true
+            val uploadedSize = remote?.optLong("uploaded_size", 0L) ?: 0L
+            val fileSize = file?.optLong("size", 0L) ?: 0L
+            val progressBytes = if (uploadedSize > 0L) uploadedSize else if (remoteComplete) fileSize else 0L
+            if (progressBytes > 0L) {
+                onProgress(((progressBytes.toDouble() / expectedSize.coerceAtLeast(1L)) * 100).toInt()
+                    .coerceIn(5, 99))
+            }
+            val sizeMatches = (uploadedSize > 0L || fileSize > 0L) &&
+                (uploadedSize <= 0L || uploadedSize == expectedSize) &&
+                (fileSize <= 0L || fileSize == expectedSize)
+            if (remoteComplete && remoteId.isNotEmpty() && sizeMatches) {
+                return UploadedDocument(
+                    messageId = messageId,
+                    fileId = file?.optInt("id", 0) ?: 0,
+                    remoteFileId = remoteId,
+                    byteCount = if (fileSize > 0L) fileSize else expectedSize,
+                )
+            }
+            delay(1_000L)
+        }
+        throw IllegalStateException(
+            "The document upload could not be verified; the local file was kept. " +
+                "Expected $expectedSize bytes${if (mimeType.isBlank()) "" else " ($mimeType)"}.",
+        )
+    }
+
+    override suspend fun deleteChannelMessages(chatId: Long, messageIds: List<Long>) {
+        if (chatId == 0L || messageIds.isEmpty()) return
+        val id = requireClient()
+        // Check every message before issuing one revoke request, avoiding a partially approved
+        // batch when one message is not deletable for all users. Missing messages are already
+        // gone remotely and must not be sent back in the deleteMessages batch.
+        val deletableIds = mutableListOf<Long>()
+        for (messageId in messageIds) {
+            val message = try {
+                request(
+                    id,
+                    JSONObject()
+                        .put("@type", "getMessage")
+                        .put("chat_id", chatId)
+                        .put("message_id", messageId),
+                )
+            } catch (error: TdlibRequestException) {
+                if (error.code == 404) continue
+                throw error
+            }
+            if (message.optBoolean("can_be_deleted_for_all_users", false) != true) {
+                throw SecurityException("A channel message cannot be deleted for all users.")
+            }
+            deletableIds += messageId
+        }
+        if (deletableIds.isEmpty()) return
+        request(
+            id,
+            JSONObject()
+                .put("@type", "deleteMessages")
+                .put("chat_id", chatId)
+                .put("message_ids", org.json.JSONArray(deletableIds))
+                .put("revoke", true),
+        )
+    }
+
+    override suspend fun downloadOriginal(fileId: Int): String? {
+        if (fileId == 0) return null
+        val id = requireClient()
+        val file = request(
+            id,
+            JSONObject()
+                .put("@type", "downloadFile")
+                .put("file_id", fileId)
+                .put("priority", 1)
+                .put("offset", 0L)
+                .put("limit", 0L)
+                .put("synchronous", true),
+        )
+        applyFile(file, id)
+        val local = file.optJSONObject("local")
+        val path = local?.optString("path", "").orEmpty()
+        return path.takeIf {
+            local?.optBoolean("is_downloading_completed", false) == true &&
+                File(it).isFile && File(it).length() > 0L
+        }
+    }
+
     private fun requireClient(): Int = clientId
         ?: throw IllegalStateException("TDLib is not ready.")
 
@@ -591,6 +780,7 @@ class AndroidTdlibController @Inject constructor(
             nextCursor = if (persistCursor) storedCursor else null,
             complete = complete,
         )
+        phase5WorkScheduler.scheduleSmartIndex()
         // Indexing is deliberately separate from downloading. The visible grid supplies
         // the download window so thousands of history pages do not saturate TDLib.
         val total = response.optInt("total_count", -1).takeIf { it >= 0 }
@@ -679,6 +869,7 @@ class AndroidTdlibController @Inject constructor(
         if (messageId == 0L) return
         val item = TdlibMessageMapper.toMediaItem(message, expectedChatId = chatId)
         mediaDao.saveLiveMessage(chatId, messageId, item)
+        phase5WorkScheduler.scheduleSmartIndex()
     }
 
     override fun setVisibleItems(items: List<VisibleMediaDownload>) {
@@ -876,7 +1067,7 @@ class AndroidTdlibController @Inject constructor(
                             fileId, path, DownloadState.DOWNLOADED,
                             dimensions.first, dimensions.second,
                         )
-                    } else {
+                    } else if (remoteId.isNotEmpty()) {
                         mediaDao.updateDownloadByRemoteId(
                             remoteId, path, DownloadState.DOWNLOADED,
                             dimensions.first, dimensions.second,
@@ -906,7 +1097,7 @@ class AndroidTdlibController @Inject constructor(
                             fileId, path, DownloadState.DOWNLOADED,
                             dimensions.first, dimensions.second,
                         )
-                    } else {
+                    } else if (remoteId.isNotEmpty()) {
                         mediaDao.updateThumbnailDownloadByRemoteId(
                             remoteId, path, DownloadState.DOWNLOADED,
                             dimensions.first, dimensions.second,
@@ -928,6 +1119,12 @@ class AndroidTdlibController @Inject constructor(
             }
         }
         if (completed) {
+            fullItem?.let { item ->
+                if (item.smartStatus == "PENDING" && path != null) {
+                    mediaDao.markSmartIndexPending(item.id)
+                    phase5WorkScheduler.scheduleSmartIndex()
+                }
+            }
             downloadRequested.remove(fileId)
             failedDownloads.remove(fileId)
             fullItem?.let { item ->

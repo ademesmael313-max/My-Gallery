@@ -1,0 +1,490 @@
+package com.mygallery.feature.ui.library
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.mygallery.core.backup.BackupController
+import com.mygallery.core.backup.BackupSettings
+import com.mygallery.core.backup.BackupSource
+import com.mygallery.core.domain.DateRange
+import com.mygallery.core.domain.DownloadState
+import com.mygallery.core.domain.GalleryAlbum
+import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.PhotoEdit
+import com.mygallery.core.domain.buildAlbums
+import com.mygallery.core.domain.dayDateRange
+import com.mygallery.core.domain.isTrashRecoveryAvailable
+import com.mygallery.core.domain.monthDateRange
+import com.mygallery.core.domain.monthlyMemoryItems
+import com.mygallery.core.domain.onThisDayItems
+import com.mygallery.core.tdlib.TdlibController
+import com.mygallery.core.tdlib.VisibleMediaDownload
+import com.mygallery.data.repository.GalleryRepository
+import com.mygallery.feature.ui.detail.PhotoEditor
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.ParsePosition
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import javax.inject.Inject
+
+data class LibraryUiState(
+    val items: List<MediaItem> = emptyList(),
+    val favorites: List<MediaItem> = emptyList(),
+    val lockedItems: List<MediaItem> = emptyList(),
+    val trashedItems: List<MediaItem> = emptyList(),
+    val albums: List<GalleryAlbum> = emptyList(),
+    val onThisDay: List<MediaItem> = emptyList(),
+    val memories: List<MediaItem> = emptyList(),
+    val backups: List<com.mygallery.core.backup.BackupItem> = emptyList(),
+    val backupSettings: BackupSettings = BackupSettings(),
+    val unlocked: Boolean = false,
+    val searchResults: List<MediaItem> = emptyList(),
+    val searchQuery: String = "",
+    val searchDate: String = "",
+    val searchMonth: String = "",
+    val selectedIds: Set<String> = emptySet(),
+    val busy: Boolean = false,
+    val message: String? = null,
+    val canPostDocuments: Boolean? = null,
+    val editingItem: MediaItem? = null,
+)
+
+@HiltViewModel
+class LibraryViewModel @Inject constructor(
+    private val repository: GalleryRepository,
+    private val tdlibController: TdlibController,
+    private val backupController: BackupController,
+    private val photoEditor: PhotoEditor,
+    private val fileActions: MediaFileActions,
+    private val customAlbumStore: CustomAlbumStore,
+    @ApplicationContext private val context: android.content.Context,
+) : ViewModel() {
+    private val mutableState = MutableStateFlow(LibraryUiState())
+    val uiState = mutableState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.observeLibraryItems().collect { items ->
+                val now = System.currentTimeMillis()
+                val calendar = Calendar.getInstance()
+                mutableState.update { state ->
+                    state.copy(
+                        items = items,
+                        albums = albumsFor(items),
+                        onThisDay = onThisDayItems(items, now),
+                        memories = monthlyMemoryItems(
+                            items,
+                            calendar.get(Calendar.YEAR),
+                            calendar.get(Calendar.MONTH),
+                        ),
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            repository.observeFavoriteItems().collect { favorites ->
+                mutableState.update { it.copy(favorites = favorites) }
+            }
+        }
+        viewModelScope.launch {
+            repository.observeLockedItems().collect { lockedItems ->
+                mutableState.update { it.copy(lockedItems = lockedItems) }
+            }
+        }
+        viewModelScope.launch {
+            repository.observeTrashedItems().collect { trashedItems ->
+                mutableState.update { it.copy(trashedItems = trashedItems) }
+            }
+        }
+        viewModelScope.launch {
+            backupController.backups.collect { backups ->
+                mutableState.update { it.copy(backups = backups) }
+            }
+        }
+        viewModelScope.launch {
+            backupController.settings.collect { settings ->
+                mutableState.update { it.copy(backupSettings = settings) }
+            }
+        }
+    }
+
+    private fun albumsFor(items: List<MediaItem>): List<GalleryAlbum> {
+        val visibleIds = items.map { it.id }.toSet()
+        return buildAlbums(items) + customAlbumStore.albums().map { album ->
+            album.copy(itemIds = album.itemIds.filter { it in visibleIds })
+        }
+    }
+
+    fun createAlbum(title: String, itemIds: Set<String>) {
+        val state = mutableState.value
+        val selected = (state.items + state.favorites + state.lockedItems + state.searchResults)
+            .filter {
+                it.id in itemIds && it.trashedAt == 0L && (!it.isLocked || state.unlocked)
+            }
+            .distinctBy { it.id }
+            .map { it.id }
+            .toSet()
+        if (selected.isEmpty()) {
+            mutableState.update { it.copy(message = "Select at least one visible photo for the album.") }
+            return
+        }
+        customAlbumStore.create(title, selected)
+        mutableState.update { it.copy(albums = albumsFor(it.items), selectedIds = emptySet()) }
+    }
+
+    fun addSelectedToAlbum(albumId: String) {
+        customAlbumStore.add(albumId, selectedItems().map { it.id }.toSet())
+        mutableState.update { it.copy(albums = albumsFor(it.items)) }
+    }
+
+    fun removeFromAlbum(albumId: String, itemId: String) {
+        customAlbumStore.remove(albumId, setOf(itemId))
+        mutableState.update { it.copy(albums = albumsFor(it.items)) }
+    }
+
+    fun removeSelectedFromAlbum(albumId: String) {
+        customAlbumStore.remove(albumId, selectedItems().map { it.id }.toSet())
+        mutableState.update { it.copy(albums = albumsFor(it.items)) }
+    }
+
+    fun refreshChannelRights() {
+        viewModelScope.launch {
+            mutableState.update { it.copy(canPostDocuments = null) }
+            val allowed = try {
+                tdlibController.canPostDocuments()
+            } catch (error: Exception) {
+                null
+            }
+            mutableState.update { it.copy(canPostDocuments = allowed) }
+        }
+    }
+
+    fun enqueueFolder(uri: Uri?) {
+        if (uri == null) return
+        viewModelScope.launch {
+            mutableState.update { it.copy(busy = true, message = null) }
+            try {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+                // Writing is needed only for the optional verified-cleanup action.
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                }
+                val sources = withContext(Dispatchers.IO) { scanFolder(uri) }
+                if (sources.isEmpty()) throw IllegalArgumentException("No photos were found in that folder.")
+                val allowed = tdlibController.canPostDocuments()
+                mutableState.update { it.copy(canPostDocuments = allowed) }
+                if (!allowed) {
+                    throw SecurityException(
+                        "Channel posting rights are required. Ask a channel administrator to allow document posts.",
+                    )
+                }
+                backupController.enqueue(sources)
+                mutableState.update { it.copy(message = "Queued ${sources.size} photo(s) for backup.") }
+            } catch (error: Exception) {
+                mutableState.update { it.copy(message = error.message ?: "Backup could not be started.") }
+            } finally {
+                mutableState.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    private fun scanFolder(treeUri: Uri): List<BackupSource> {
+        val root = DocumentFile.fromTreeUri(context, treeUri)
+            ?: throw IllegalArgumentException("The selected folder is not readable.")
+        val result = mutableListOf<BackupSource>()
+        val pending = java.util.ArrayDeque<DocumentFile>()
+        val visited = mutableSetOf<String>()
+        pending.add(root)
+        while (pending.isNotEmpty()) {
+            val directory = pending.removeFirst()
+            if (!visited.add(directory.uri.toString())) continue
+            for (file in directory.listFiles()) {
+                when {
+                    file.isDirectory -> pending.add(file)
+                    file.isFile && isPhoto(file) -> result += BackupSource(
+                        uri = file.uri.toString(),
+                        displayName = file.name ?: file.uri.lastPathSegment.orEmpty(),
+                    )
+                }
+            }
+        }
+        return result.distinctBy { it.uri }
+    }
+
+    private fun isPhoto(file: DocumentFile): Boolean =
+        file.mimeType?.startsWith("image/") == true ||
+            file.name?.substringAfterLast('.', "")?.lowercase(Locale.ROOT)
+                ?.let { it in setOf("jpg", "jpeg", "png", "webp", "heic", "heif") } == true
+
+    fun updateBackupSettings(settings: BackupSettings) = backupController.updateSettings(settings)
+
+    fun setVisibleItems(items: List<MediaItem>) {
+        tdlibController.setVisibleItems(
+            items.filter { !it.isPlaceholder && (mutableState.value.unlocked || !it.isLocked) }
+                .distinctBy { it.id }.map { item ->
+                VisibleMediaDownload(
+                    mediaId = item.id,
+                    fullFileId = item.tdlibFileId,
+                    thumbnailFileId = item.thumbnailFileId,
+                    fullPath = item.localPath,
+                    thumbnailPath = item.thumbnailPath,
+                )
+            },
+        )
+    }
+
+    fun retryBackup(id: String) = runAction {
+        backupController.retry(id)
+    }
+
+    fun freeUpSpace(id: String) = runAction {
+        backupController.freeUpSpace(id)
+    }
+
+    fun search(query: String, date: String, month: String) {
+        viewModelScope.launch {
+            try {
+                val range = when {
+                    month.isNotBlank() -> parseMonth(month)
+                    date.isNotBlank() -> parseDay(date)
+                    else -> DateRange(0L, 0L)
+                }
+                val results = repository.searchMedia(query, range.fromTime, range.toTime).first()
+                mutableState.update {
+                    it.copy(
+                        searchResults = results,
+                        searchQuery = query,
+                        searchDate = date,
+                        searchMonth = month,
+                        message = null,
+                    )
+                }
+            } catch (error: Exception) {
+                mutableState.update { it.copy(message = error.message ?: "Search could not be completed.") }
+            }
+        }
+    }
+
+    private fun parseDay(value: String): DateRange {
+        val format = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+        val date = parseStrict(format, value, "Use a date in yyyy-MM-dd format.")
+        val calendar = Calendar.getInstance().apply { time = date }
+        return dayDateRange(
+            calendar.get(Calendar.YEAR),
+            calendar.get(Calendar.MONTH),
+            calendar.get(Calendar.DAY_OF_MONTH),
+        )
+    }
+
+    private fun parseMonth(value: String): DateRange {
+        val format = SimpleDateFormat("yyyy-MM", Locale.US).apply { isLenient = false }
+        val date: Date = parseStrict(format, value, "Use a month in yyyy-MM format.")
+        val calendar = Calendar.getInstance().apply { time = date }
+        return monthDateRange(calendar.get(Calendar.YEAR), calendar.get(Calendar.MONTH))
+    }
+
+    private fun parseStrict(format: SimpleDateFormat, value: String, message: String): Date {
+        val position = ParsePosition(0)
+        val parsed = format.parse(value, position)
+        if (parsed == null || position.index != value.length) throw IllegalArgumentException(message)
+        return parsed
+    }
+
+    fun toggleSelection(id: String) {
+        mutableState.update { state ->
+            val item = (state.items + state.favorites + state.lockedItems + state.trashedItems + state.searchResults)
+                .firstOrNull { it.id == id }
+            if (item?.isLocked == true && !state.unlocked) return@update
+            state.copy(
+                selectedIds = if (id in state.selectedIds) state.selectedIds - id
+                else state.selectedIds + id,
+            )
+        }
+    }
+
+    fun clearSelection() = mutableState.update { it.copy(selectedIds = emptySet()) }
+
+    fun selectedItems(): List<MediaItem> {
+        val state = mutableState.value
+        val ids = state.selectedIds
+        return (state.items + state.favorites + state.lockedItems + state.trashedItems + state.searchResults)
+            .distinctBy { it.id }
+            .filter { it.id in ids && (!it.isLocked || state.unlocked) }
+    }
+
+    fun toggleFavorite(id: String) = runAction {
+        val item = findItem(id) ?: return@runAction
+        repository.setFavorite(id, !item.isFavorite)
+    }
+
+    fun moveToTrash(id: String) = runAction {
+        val item = findItem(id) ?: return@runAction
+        if (item.trashedAt != 0L) return@runAction
+        repository.moveToTrash(id)
+        mutableState.update { state -> state.copy(selectedIds = state.selectedIds - id) }
+    }
+
+    fun restoreFromTrash(id: String) = runAction {
+        val item = findItem(id) ?: return@runAction
+        if (item.trashedAt == 0L) return@runAction
+        if (!isTrashRecoveryAvailable(item.trashedAt)) {
+            throw IllegalStateException("The 30-day trash recovery period has elapsed.")
+        }
+        repository.restoreFromTrash(id)
+    }
+
+    fun moveSelectedToTrash() = runAction {
+        val ids = selectedItems().filter { it.trashedAt == 0L }.map { it.id }
+        for (id in ids) repository.moveToTrash(id)
+        mutableState.update { it.copy(selectedIds = emptySet()) }
+    }
+
+    fun lockItem(id: String) = runAction {
+        val item = findItem(id) ?: return@runAction
+        if (item.isLocked || item.trashedAt != 0L) return@runAction
+        repository.setLocked(id, true)
+        mutableState.update { state -> state.copy(selectedIds = state.selectedIds - id) }
+    }
+
+    fun removeFromLockedFolder(id: String) = runAction {
+        val item = findItem(id) ?: return@runAction
+        if (!item.isLocked) return@runAction
+        repository.setLocked(id, false)
+    }
+
+    /** Call only from BiometricPrompt's successful authentication callback. */
+    fun unlockFolder() = mutableState.update { it.copy(unlocked = true) }
+
+    fun lockFolder() {
+        tdlibController.setVisibleItems(emptyList())
+        mutableState.update { it.copy(unlocked = false, selectedIds = emptySet(), editingItem = null) }
+    }
+
+    fun startEdit(item: MediaItem) {
+        val current = findItem(item.id)
+        if (current == null || current.trashedAt != 0L) {
+            mutableState.update { it.copy(message = "Unlock the folder and use a visible photo to edit.") }
+            return
+        }
+        mutableState.update { it.copy(editingItem = current) }
+    }
+
+    fun prepareForEdit(item: MediaItem) = runAction {
+        val current = findItem(item.id)
+            ?: throw SecurityException("Unlock the folder before editing this photo.")
+        if (current.trashedAt != 0L) throw IllegalStateException("Restore this photo before editing it.")
+        val file = fileActions.prepare(current)
+            ?: throw IllegalStateException("The original photo could not be downloaded.")
+        mutableState.update { state ->
+            state.copy(
+                editingItem = state.editingItem?.takeIf { it.id == current.id }?.copy(
+                    localPath = file.absolutePath,
+                    downloadState = DownloadState.DOWNLOADED,
+                ),
+            )
+        }
+    }
+
+    fun closeEditor() = mutableState.update { it.copy(editingItem = null) }
+
+    fun saveEdit(edit: PhotoEdit) {
+        val item = mutableState.value.editingItem ?: return
+        if (findItem(item.id)?.trashedAt != 0L ||
+            item.isLocked && !mutableState.value.unlocked
+        ) {
+            mutableState.update { it.copy(message = "Unlock the folder and restore the photo before editing.") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val copy = photoEditor.saveCopy(item, edit)
+                repository.saveLocalCopy(copy)
+                mutableState.update { state ->
+                    state.copy(editingItem = null, message = "Saved a new edited copy; the original is unchanged.")
+                }
+            } catch (error: Exception) {
+                mutableState.update { it.copy(message = error.message ?: "The edit could not be saved.") }
+            }
+        }
+    }
+
+    fun shareSelected(activity: Activity) = runAction {
+        fileActions.share(selectedItems(), activity)
+    }
+
+    fun downloadSelected() = runAction {
+        fileActions.download(selectedItems())
+        mutableState.update { it.copy(message = "Downloaded the selected photo(s) to Pictures/MyGallery.") }
+    }
+
+    /** Deletes channel content only after the full 30-day recovery window has elapsed. */
+    fun deletePermanently(ids: List<String>) = runAction {
+        val state = mutableState.value
+        val items = (state.trashedItems + state.lockedItems)
+            .filter { it.trashedAt > 0L && it.id in ids }
+            .distinctBy { it.id }
+        if (items.isEmpty()) return@runAction
+        if (items.any { it.isLocked && !state.unlocked }) {
+            mutableState.update { it.copy(message = "Unlock the locked folder before deleting this photo.") }
+            return@runAction
+        }
+        val notReady = items.firstOrNull { !isTrashRecoveryAvailable(it.trashedAt) }
+        if (notReady != null) {
+            mutableState.update {
+                it.copy(message = "This photo is still inside its 30-day recovery period.")
+            }
+            return@runAction
+        }
+        for (item in items) {
+            try {
+                if (!item.isLocalCopy) {
+                    tdlibController.deleteChannelMessages(item.chatId, listOf(item.messageId))
+                }
+                repository.deletePermanently(item)
+            } catch (error: Exception) {
+                // Keep the trash row when remote deletion fails, so recovery is not lost.
+                mutableState.update { it.copy(message = error.message ?: "Channel deletion failed.") }
+            }
+        }
+        mutableState.update { it.copy(selectedIds = emptySet()) }
+    }
+
+    private fun findItem(id: String): MediaItem? = mutableState.value.let { state ->
+        (state.items + state.favorites + state.lockedItems + state.trashedItems + state.searchResults)
+            .firstOrNull { it.id == id && (!it.isLocked || state.unlocked) }
+    }
+
+    private fun runAction(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            mutableState.update { it.copy(busy = true, message = null) }
+            try {
+                block()
+            } catch (error: Exception) {
+                mutableState.update { it.copy(message = error.message ?: "The action could not be completed.") }
+            } finally {
+                mutableState.update { it.copy(busy = false) }
+            }
+        }
+    }
+}
