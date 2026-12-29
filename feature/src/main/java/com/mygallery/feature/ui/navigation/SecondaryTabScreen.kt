@@ -27,6 +27,7 @@ import com.mygallery.feature.R
 fun SecondaryTabScreen(tab: GalleryTab) {
     val description = when (tab) {
         GalleryTab.SEARCH -> R.string.tab_search_description
+        GalleryTab.PEOPLE -> R.string.tab_people_description
         GalleryTab.ALBUMS -> R.string.tab_albums_description
         GalleryTab.LIBRARY -> R.string.tab_library_description
         GalleryTab.PHOTOS -> R.string.tab_photos_description

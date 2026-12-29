@@ -4,10 +4,10 @@ A private, offline-first Android photo gallery backed by a user's Telegram chann
 official TDLib library. This branch contains the Phase 0 modular foundation, Phase 1 authentication
 and synchronization, the Phase 2 timeline/progressive-image pipeline, the Phase 3 photo viewer,
 the Phase 4 adaptive navigation shell, the Phase 5 library/backup feature set, Phase 6
-albums/library hardening, and Phase 7 smart search/resumable indexing. Device acceptance remains
-pending; see [PHASE_1.md](PHASE_1.md), [PHASE_2.md](PHASE_2.md), [PHASE_3.md](PHASE_3.md),
+albums/library hardening, Phase 7 smart search/resumable indexing, and Phase 8 People/faces source.
+Device acceptance remains pending; see [PHASE_1.md](PHASE_1.md), [PHASE_2.md](PHASE_2.md), [PHASE_3.md](PHASE_3.md),
 [PHASE_4.md](PHASE_4.md), [PHASE_5.md](PHASE_5.md), [PHASE_6.md](PHASE_6.md), and
-[PHASE_7.md](PHASE_7.md).
+[PHASE_7.md](PHASE_7.md), and [PHASE_8.md](PHASE_8.md).
 
 ## Modules
 
@@ -15,7 +15,7 @@ pending; see [PHASE_1.md](PHASE_1.md), [PHASE_2.md](PHASE_2.md), [PHASE_3.md](PH
 | --- | --- |
 | `app` | Application/activity entry point, build-time local configuration, Hilt binding, official JSONJava TDLib implementation, message mapping, and background sync/downloads |
 | `core` | Domain models, connectivity contract, TDLib state/sync contracts, color/typography/shape/spacing/motion tokens, and Material 3 themes |
-| `data` | Room v6 database/DAO/entities/migrations, countable Paging repository, timeline metadata, backup records, durable recent searches, and Android connectivity implementation |
+| `data` | Room v7 database/DAO/entities/migrations, encrypted People/face records, countable Paging repository, timeline metadata, backup records, durable recent searches, and Android connectivity implementation |
 | `feature` | Animated login, adaptive navigation, timeline/detail screens, smart search/filter chips/recents/suggestions, albums, favorites, memories, backup/library controls, biometric lock, trash, editor, sharing/downloads, MVVM ViewModels, gestures/selection, and UI states |
 
 The project uses Kotlin, Compose, Material 3, dynamic color on supported devices, minSdk 26,
@@ -98,6 +98,15 @@ biometric, and device validation gates.
 - Room v6 recent-history and resumable-indexing migrations, charging-constrained ML Kit work,
   durable retry/backoff state, and interrupted-item recovery. See [PHASE_7.md](PHASE_7.md) for
   validation limits and the required device/process-death checks.
+
+## Phase 8 source included
+
+- Opt-in ML Kit face detection and verified-on-device TensorFlow Lite embedding pipeline.
+- Room v7 encrypted People/face storage, durable manual corrections, background retry state, and
+  logout cleanup.
+- People tab, person pages/search, shared face-circle transition, and one-tap group deletion.
+- No recognition weights are bundled; model provenance and checksum gates are documented in
+  [FACE_MODEL.md](docs/FACE_MODEL.md). See [PHASE_8.md](PHASE_8.md) for validation limits.
 
 ## Toolchain pins
 
@@ -186,7 +195,7 @@ checklists and current validation boundaries are in [PHASE_0.md](PHASE_0.md) and
 The source now contains Phase 1 authentication, sync, live-update, download, and logout paths,
 the Phase 2 timeline and progressive-image pipeline, the Phase 3 photo viewer, the Phase 4
 adaptive navigation shell, the Phase 5 library/backup feature set, Phase 6 albums/library
-hardening, and Phase 7 smart search/resumable indexing. A clean checkout still needs the native
+hardening, Phase 7 smart search/resumable indexing, and Phase 8 People/faces source. A clean checkout still needs the native
 build step before TDLib can initialize on a device. This workspace has no Android SDK or full
 Android Gradle toolchain. Kotlin grammar parsing and focused SQLite/migration checks passed;
 full Android/Gradle compilation, APK generation, installation, Phase 7 JUnit execution, and device

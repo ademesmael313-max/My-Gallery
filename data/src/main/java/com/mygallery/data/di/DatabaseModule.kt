@@ -7,8 +7,10 @@ import com.mygallery.data.local.MIGRATION_2_3
 import com.mygallery.data.local.MIGRATION_3_4
 import com.mygallery.data.local.MIGRATION_4_5
 import com.mygallery.data.local.MIGRATION_5_6
+import com.mygallery.data.local.MIGRATION_6_7
 import com.mygallery.data.local.MediaDao
 import com.mygallery.data.local.MediaDatabase
+import com.mygallery.data.local.PeopleDao
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -23,9 +25,19 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): MediaDatabase =
         Room.databaseBuilder(context, MediaDatabase::class.java, "gallery.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(
+                MIGRATION_1_2,
+                MIGRATION_2_3,
+                MIGRATION_3_4,
+                MIGRATION_4_5,
+                MIGRATION_5_6,
+                MIGRATION_6_7,
+            )
             .build()
 
     @Provides
     fun provideMediaDao(database: MediaDatabase): MediaDao = database.mediaDao()
+
+    @Provides
+    fun providePeopleDao(database: MediaDatabase): PeopleDao = database.peopleDao()
 }

@@ -93,6 +93,7 @@ import com.mygallery.feature.R
 import com.mygallery.feature.ui.gallery.GalleryScreen
 import com.mygallery.feature.ui.gallery.GallerySelectionState
 import com.mygallery.feature.ui.gallery.GalleryViewModel
+import com.mygallery.feature.ui.library.PeopleScreen
 import com.mygallery.feature.ui.library.Phase5TabScreen
 
 private val NavigationRailBreakpoint = 600.dp
@@ -271,6 +272,9 @@ fun AdaptiveGalleryNavigation(
                                 tab = GalleryTab.SEARCH,
                                 sharedTransitionScope = sharedTransitionScope,
                             )
+                        }
+                        composable<PeopleRoute> {
+                            PeopleScreen(sharedTransitionScope = sharedTransitionScope)
                         }
                         composable<AlbumsRoute> {
                             Phase5TabScreen(

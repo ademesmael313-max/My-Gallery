@@ -269,3 +269,77 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
         )
     }
 }
+
+/** Adds opt-in, encrypted on-device face groups without changing the Phase 7 smart index. */
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL(
+            """
+            CREATE TABLE `people` (
+                `id` TEXT NOT NULL,
+                `name_ciphertext` BLOB NOT NULL,
+                `name_iv` BLOB NOT NULL,
+                `hidden` INTEGER NOT NULL DEFAULT 0,
+                `created_at` INTEGER NOT NULL DEFAULT 0,
+                `updated_at` INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent(),
+        )
+        database.execSQL("CREATE INDEX `index_people_hidden` ON `people` (`hidden`)")
+        database.execSQL(
+            """
+            CREATE TABLE `faces` (
+                `media_id` TEXT NOT NULL,
+                `face_key` TEXT NOT NULL,
+                `person_id` TEXT NOT NULL,
+                `embedding_ciphertext` BLOB NOT NULL,
+                `embedding_iv` BLOB NOT NULL,
+                `thumbnail_ciphertext` BLOB NOT NULL,
+                `thumbnail_iv` BLOB NOT NULL,
+                `model_version` TEXT NOT NULL DEFAULT '',
+                `indexed_at` INTEGER NOT NULL DEFAULT 0,
+                `manual` INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(`media_id`, `face_key`),
+                FOREIGN KEY(`media_id`) REFERENCES `media_items`(`id`) ON DELETE CASCADE,
+                FOREIGN KEY(`person_id`) REFERENCES `people`(`id`) ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        database.execSQL("CREATE INDEX `index_faces_person_id` ON `faces` (`person_id`)")
+        database.execSQL("CREATE INDEX `index_faces_media_id` ON `faces` (`media_id`)")
+        database.execSQL(
+            """
+            CREATE TABLE `face_corrections` (
+                `media_id` TEXT NOT NULL,
+                `face_key` TEXT NOT NULL,
+                `person_id` TEXT NOT NULL,
+                `updated_at` INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(`media_id`, `face_key`),
+                FOREIGN KEY(`media_id`) REFERENCES `media_items`(`id`) ON DELETE CASCADE,
+                FOREIGN KEY(`person_id`) REFERENCES `people`(`id`) ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        database.execSQL(
+            "CREATE INDEX `index_face_corrections_media_id` " +
+                "ON `face_corrections` (`media_id`)",
+        )
+        database.execSQL(
+            """
+            CREATE TABLE `face_index_state` (
+                `media_id` TEXT NOT NULL,
+                `status` TEXT NOT NULL DEFAULT 'PENDING',
+                `attempts` INTEGER NOT NULL DEFAULT 0,
+                `next_attempt_at` INTEGER NOT NULL DEFAULT 0,
+                `error` TEXT NOT NULL DEFAULT '',
+                `indexed_at` INTEGER NOT NULL DEFAULT 0,
+                `source_signature` TEXT NOT NULL DEFAULT '',
+                `model_version` TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(`media_id`),
+                FOREIGN KEY(`media_id`) REFERENCES `media_items`(`id`) ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+    }
+}

@@ -12,6 +12,7 @@ import com.mygallery.core.domain.SearchFilter
 import com.mygallery.core.domain.SearchRequest
 import com.mygallery.core.domain.TimelineMetadata
 import com.mygallery.data.local.MediaDao
+import com.mygallery.data.local.PeopleDao
 import com.mygallery.data.local.SearchHistoryEntity
 import com.mygallery.data.local.toRecentSearch
 import com.mygallery.data.local.isAppOwnedEditedCopy
@@ -19,6 +20,7 @@ import com.mygallery.data.local.toEntity
 import com.mygallery.data.local.toMediaItem
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.io.File
@@ -52,6 +54,15 @@ interface GalleryRepository {
         filter: SearchFilter = SearchFilter.ALL,
     ): Flow<List<MediaItem>> = searchMedia(query, fromTime, toTime)
 
+    /** Adds an ANDed people filter while retaining the existing caption/label/OCR filters. */
+    fun searchMediaWithPeople(
+        query: String,
+        personIds: List<String>,
+        fromTime: Long = 0L,
+        toTime: Long = 0L,
+        filter: SearchFilter = SearchFilter.ALL,
+    ): Flow<List<MediaItem>> = searchMediaWithFilter(query, fromTime, toTime, filter)
+
     fun observeRecentSearches(): Flow<List<RecentSearch>> =
         kotlinx.coroutines.flow.emptyFlow()
 
@@ -70,6 +81,7 @@ interface GalleryRepository {
 @Singleton
 class RoomGalleryRepository @Inject constructor(
     private val dao: MediaDao,
+    private val peopleDao: PeopleDao,
     @ApplicationContext private val context: Context,
 ) : GalleryRepository {
     override fun observeMediaItems(): Flow<PagingData<MediaItem>> =
@@ -139,6 +151,43 @@ class RoomGalleryRepository @Inject constructor(
             toTime = toTime,
             filter = filter.id,
         ).map { entities -> entities.map { it.toMediaItem() } }
+    }
+
+    override fun searchMediaWithPeople(
+        query: String,
+        personIds: List<String>,
+        fromTime: Long,
+        toTime: Long,
+        filter: SearchFilter,
+    ): Flow<List<MediaItem>> {
+        val trimmed = query.trim()
+        val results = dao.searchMediaWithFilter(
+            query = trimmed,
+            pattern = if (trimmed.isEmpty()) "%%" else "%$trimmed%",
+            fromTime = fromTime,
+            toTime = toTime,
+            filter = filter.id,
+        )
+        if (personIds.isEmpty()) {
+            return results.map { entities -> entities.map { it.toMediaItem() } }
+        }
+        val wantedPeople = personIds.toSet()
+        val allowedMedia = combine(peopleDao.facesFlow(), peopleDao.peopleFlow()) { faces, visiblePeople ->
+            val visiblePersonIds = visiblePeople.map { it.id }.toSet()
+            if (wantedPeople.any { it !in visiblePersonIds }) {
+                emptySet<String>()
+            } else {
+                faces.filter { it.personId in wantedPeople }
+                    .groupBy { it.mediaId }
+                    .filterValues { grouped ->
+                        wantedPeople.all { personId -> grouped.any { it.personId == personId } }
+                    }
+                    .keys.toSet()
+            }
+        }
+        return combine(results, allowedMedia) { entities, allowedIds ->
+            entities.filter { it.id in allowedIds }.map { it.toMediaItem() }
+        }
     }
 
     override fun observeRecentSearches(): Flow<List<RecentSearch>> =

@@ -60,10 +60,12 @@
     <string name="sync_error_message">Cached photos remain available. Retry to resume from the saved cursor.</string>
     <string name="tab_photos">Photos</string>
     <string name="tab_search">Search</string>
+    <string name="tab_people">People</string>
     <string name="tab_albums">Albums</string>
     <string name="tab_library">Library</string>
     <string name="tab_photos_description">Your private photo timeline.</string>
     <string name="tab_search_description">Search your private photo collection.</string>
+    <string name="tab_people_description">Browse on-device face groups and correct assignments.</string>
     <string name="tab_albums_description">Browse photos grouped into albums.</string>
     <string name="tab_library_description">Access your saved media and collections.</string>
     <string name="selection_selected">%1$d selected</string>

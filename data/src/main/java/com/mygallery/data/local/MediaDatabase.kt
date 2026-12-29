@@ -10,11 +10,16 @@ import androidx.room.TypeConverters
         ChannelSyncStateEntity::class,
         BackupItemEntity::class,
         SearchHistoryEntity::class,
+        PersonEntity::class,
+        FaceEntity::class,
+        FaceCorrectionEntity::class,
+        FaceIndexStateEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 @TypeConverters(MediaTypeConverters::class)
 abstract class MediaDatabase : RoomDatabase() {
     abstract fun mediaDao(): MediaDao
+    abstract fun peopleDao(): PeopleDao
 }
