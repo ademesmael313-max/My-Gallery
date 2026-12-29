@@ -18,6 +18,9 @@ import com.mygallery.data.local.toRecentSearch
 import com.mygallery.data.local.isAppOwnedEditedCopy
 import com.mygallery.data.local.toEntity
 import com.mygallery.data.local.toMediaItem
+import com.mygallery.data.local.toTimelineMetadata
+import com.mygallery.data.local.toCloudTimelineMetadata
+import com.mygallery.data.local.toDiscoveryTimelineMetadata
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -33,6 +36,14 @@ interface GalleryRepository {
     fun observeMediaItems(): Flow<PagingData<MediaItem>>
 
     fun observeTimelineMetadata(): Flow<List<TimelineMetadata>> =
+        kotlinx.coroutines.flow.emptyFlow()
+
+    /** Cloud state is separate from date grouping so downloads do not rebuild timeline rows. */
+    fun observeCloudMetadata(): Flow<List<TimelineMetadata>> =
+        kotlinx.coroutines.flow.emptyFlow()
+
+    /** Optional discovery projection; regular gallery consumers do not load miniature bytes. */
+    fun observeDiscoveryMetadata(): Flow<List<TimelineMetadata>> =
         kotlinx.coroutines.flow.emptyFlow()
 
     fun observeMediaItem(id: String): Flow<MediaItem?>
@@ -101,9 +112,19 @@ class RoomGalleryRepository @Inject constructor(
         }
 
     override fun observeTimelineMetadata(): Flow<List<TimelineMetadata>> =
-        dao.observeTimelineMetadata().map { entities ->
-            entities.map { TimelineMetadata(it.id, it.messageId, it.takenAt) }
+        dao.observeTimelineMetadata().map { entities -> entities.map { it.toTimelineMetadata() } }
+            .distinctUntilChanged()
+
+    override fun observeCloudMetadata(): Flow<List<TimelineMetadata>> =
+        dao.observeCloudMetadata().map { entities ->
+            entities.map { it.toCloudTimelineMetadata() }
         }.distinctUntilChanged()
+
+    override fun observeDiscoveryMetadata(): Flow<List<TimelineMetadata>> =
+        dao.observeDiscoveryMetadata().map { entities ->
+            entities.map { it.toDiscoveryTimelineMetadata() }
+        }
+            .distinctUntilChanged()
 
     override fun observeMediaItem(id: String): Flow<MediaItem?> =
         dao.observeItemWithAccess(id, includeLocked = false).map { entity -> entity?.toMediaItem() }

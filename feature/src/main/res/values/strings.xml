@@ -89,4 +89,24 @@
     <string name="info_iso">ISO</string>
     <string name="info_focal_length">Focal length</string>
     <string name="info_exif_date">Captured</string>
+    <string name="cloud_status_cloud">Cloud photo; not saved offline</string>
+    <string name="cloud_status_downloading">Photo downloading</string>
+    <string name="cloud_status_saved">Photo saved offline</string>
+    <string name="discover_title">Discover</string>
+    <string name="year_river_title">Year river</string>
+    <string name="year_river_description">Thickness shows each month’s photo count. Tap a month to dive in.</string>
+    <string name="year_river_empty">Photos will appear here as your timeline grows.</string>
+    <string name="year_river_month_description">%1$s, %2$d photos</string>
+    <string name="month_view_subtitle">A single month from your timeline</string>
+    <string name="color_search_title">Color search</string>
+    <string name="color_search_description">Choose a color to find matching photos.</string>
+    <string name="color_search_progress">Sampling colors: %1$d of %2$d</string>
+    <string name="color_search_prompt">Tap a color above to see matching photos.</string>
+    <string name="color_search_empty">No photos with this color were found yet.</string>
+    <string name="ambient_frame_open">Ambient frame</string>
+    <string name="ambient_frame_title">Ambient frame</string>
+    <string name="ambient_frame_playing">Slideshow playing while charging</string>
+    <string name="ambient_frame_paused">Slideshow paused — connect a charger</string>
+    <string name="ambient_frame_empty_title">No photos for Ambient frame</string>
+    <string name="ambient_frame_empty_message">Add photos to your gallery, then return while charging.</string>
 </resources>

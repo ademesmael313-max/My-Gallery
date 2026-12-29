@@ -24,8 +24,24 @@ interface MediaDao {
     fun observeItemWithAccess(id: String, includeLocked: Boolean): Flow<MediaItemEntity?>
 
     /** Lightweight dates and stable IDs let the timeline address unloaded Paging placeholders. */
-    @Query("SELECT id, message_id, taken_at FROM media_items WHERE is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC, message_id DESC")
+    @Query("SELECT id, message_id, taken_at, kind FROM media_items WHERE is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC, message_id DESC")
     fun observeTimelineMetadata(): Flow<List<TimelineMetadataEntity>>
+
+    /** Cloud state updates independently of the timeline's date grouping. */
+    @Query(
+        "SELECT id, message_id, taken_at, kind, local_path, download_state, remote_file_id, tdlib_file_id, " +
+            "thumbnail_path, thumbnail_remote_file_id, thumbnail_file_id, thumbnail_download_state " +
+            "FROM media_items WHERE is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC, message_id DESC",
+    )
+    fun observeCloudMetadata(): Flow<List<CloudMetadataEntity>>
+
+    /** Discovery opts into miniature bytes; the regular timeline stream stays lightweight. */
+    @Query(
+        "SELECT id, message_id, taken_at, kind, local_path, download_state, remote_file_id, tdlib_file_id, " +
+            "thumbnail_path, thumbnail_remote_file_id, thumbnail_file_id, thumbnail_download_state, minithumbnail " +
+            "FROM media_items WHERE is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC, message_id DESC",
+    )
+    fun observeDiscoveryMetadata(): Flow<List<DiscoveryMetadataEntity>>
 
     @Query("SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC, message_id DESC")
     fun observeLibraryItems(): Flow<List<MediaItemEntity>>

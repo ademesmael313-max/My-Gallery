@@ -70,6 +70,7 @@ fun DetailScreen(
     onCurrentItemChanged: (MediaItem?) -> Unit = {},
     onEdit: ((MediaItem) -> Unit)? = null,
     viewModel: DetailViewModel = hiltViewModel(),
+    ambientMode: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val animationsEnabled = rememberAnimationsEnabled()
@@ -290,7 +291,7 @@ fun DetailScreen(
                         animationsEnabled = animationsEnabled,
                         sharedElementEnabled = sharedElementEnabled,
                         sharedElementVisible = sharedElementVisible,
-                        interactive = downloadsEnabled,
+                        interactive = downloadsEnabled && !ambientMode,
                         onSelectMedia = { item ->
                             infoVisible = false
                             viewModel.load(item.id, viewerSequence, includeLocked)
@@ -310,8 +311,12 @@ fun DetailScreen(
                         .alpha((1f - dismissState.progress.value).coerceIn(0f, 1f)),
                     title = {
                         Text(
-                            text = currentItem?.takeIf { !it.isPlaceholder }?.let(::photoDateLabel)
-                                ?: stringResource(R.string.detail_title),
+                            text = if (ambientMode) {
+                                stringResource(R.string.ambient_frame_title)
+                            } else {
+                                currentItem?.takeIf { !it.isPlaceholder }?.let(::photoDateLabel)
+                                    ?: stringResource(R.string.detail_title)
+                            },
                             color = Color.White,
                         )
                     },
@@ -325,32 +330,34 @@ fun DetailScreen(
                         }
                     },
                     actions = {
-                        onEdit?.let { editCallback ->
+                        if (!ambientMode) {
+                            onEdit?.let { editCallback ->
+                                IconButton(
+                                    enabled = currentItem != null && !currentItem.isPlaceholder &&
+                                        downloadsEnabled,
+                                    onClick = {
+                                        infoVisible = false
+                                        currentItem?.let(editCallback)
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Edit,
+                                        contentDescription = "Edit a new copy",
+                                        tint = Color.White,
+                                    )
+                                }
+                            }
                             IconButton(
                                 enabled = currentItem != null && !currentItem.isPlaceholder &&
                                     downloadsEnabled,
-                                onClick = {
-                                    infoVisible = false
-                                    currentItem?.let(editCallback)
-                                },
+                                onClick = { infoVisible = true },
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Edit,
-                                    contentDescription = "Edit a new copy",
+                                    imageVector = Icons.Default.Info,
+                                    contentDescription = stringResource(R.string.info_title),
                                     tint = Color.White,
                                 )
                             }
-                        }
-                        IconButton(
-                            enabled = currentItem != null && !currentItem.isPlaceholder &&
-                                downloadsEnabled,
-                            onClick = { infoVisible = true },
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Info,
-                                contentDescription = stringResource(R.string.info_title),
-                                tint = Color.White,
-                            )
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -374,7 +381,8 @@ fun DetailScreen(
 
             InfoSheet(
                 item = currentItem,
-                visible = infoVisible && downloadsEnabled && currentItem?.isPlaceholder == false,
+                visible = !ambientMode && infoVisible && downloadsEnabled &&
+                    currentItem?.isPlaceholder == false,
                 animationsEnabled = animationsEnabled,
                 onDismiss = { infoVisible = false },
             )

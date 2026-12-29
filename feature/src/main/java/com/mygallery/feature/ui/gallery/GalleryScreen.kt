@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Refresh
@@ -48,6 +50,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.MediaKind
+import java.time.Instant
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import com.mygallery.feature.R
 import com.mygallery.feature.ui.components.ChannelSyncBanner
 import com.mygallery.feature.ui.components.LoadingMessage
@@ -63,12 +71,28 @@ fun GalleryScreen(
     sharedTransitionScope: SharedTransitionScope,
     selection: GallerySelectionState,
     viewModel: GalleryViewModel = hiltViewModel(),
+    initialMonth: YearMonth? = null,
+    onDiscover: (() -> Unit)? = null,
+    onExitMonth: (() -> Unit)? = null,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val pagingItems = viewModel.mediaItems.collectAsLazyPagingItems()
     val timelineMetadata by viewModel.timelineMetadata.collectAsStateWithLifecycle()
+    val cloudMetadata by viewModel.cloudMetadata.collectAsStateWithLifecycle()
+    val monthMetadata = remember(timelineMetadata, initialMonth) {
+        initialMonth?.let { filter ->
+            timelineMetadata.filter { item ->
+                item.kind == MediaKind.PHOTO &&
+                    YearMonth.from(Instant.ofEpochMilli(item.takenAt).atZone(ZoneId.systemDefault())) == filter
+            }
+        } ?: timelineMetadata
+    }
     val refreshState = pagingItems.loadState.refresh
-    val hasItems = pagingItems.itemCount > 0 || timelineMetadata.isNotEmpty()
+    val hasItems = if (initialMonth == null) {
+        pagingItems.itemCount > 0 || timelineMetadata.isNotEmpty()
+    } else {
+        monthMetadata.isNotEmpty()
+    }
     val hasPagingError = refreshState is LoadState.Error ||
         pagingItems.loadState.prepend is LoadState.Error ||
         pagingItems.loadState.append is LoadState.Error
@@ -103,11 +127,30 @@ fun GalleryScreen(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 TopAppBar(
+                    navigationIcon = {
+                        if (onExitMonth != null) {
+                            IconButton(onClick = onExitMonth) {
+                                Icon(
+                                    imageVector = Icons.Default.ArrowBack,
+                                    contentDescription = stringResource(R.string.back),
+                                )
+                            }
+                        }
+                    },
                     title = {
                         Column {
-                            Text(stringResource(R.string.gallery_title))
                             Text(
-                                text = stringResource(R.string.gallery_subtitle),
+                                text = initialMonth?.let {
+                                    DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
+                                        .format(it)
+                                } ?: stringResource(R.string.gallery_title),
+                            )
+                            Text(
+                                text = if (initialMonth == null) {
+                                    stringResource(R.string.gallery_subtitle)
+                                } else {
+                                    stringResource(R.string.month_view_subtitle)
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -117,6 +160,14 @@ fun GalleryScreen(
                         containerColor = MaterialTheme.colorScheme.background,
                     ),
                     actions = {
+                        if (onDiscover != null) {
+                            IconButton(onClick = onDiscover) {
+                                Icon(
+                                    imageVector = Icons.Default.Explore,
+                                    contentDescription = stringResource(R.string.discover_title),
+                                )
+                            }
+                        }
                         IconButton(onClick = { showLogoutConfirmation.value = true }) {
                             Icon(
                                 imageVector = Icons.Default.Logout,
@@ -210,7 +261,9 @@ fun GalleryScreen(
                                 },
                                 onVisibleItemsChanged = viewModel::setVisibleItems,
                                 metadata = timelineMetadata,
+                                cloudMetadata = cloudMetadata,
                                 selection = selection,
+                                monthFilter = initialMonth,
                             )
                         }
                     }
