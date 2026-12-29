@@ -1,15 +1,21 @@
 package com.mygallery.data.repository
 
+import android.content.Context
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.map
-import com.mygallery.data.local.MediaDao
-import com.mygallery.data.local.toMediaItem
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.TRASH_RECOVERY_MILLIS
 import com.mygallery.core.domain.TimelineMetadata
+import com.mygallery.data.local.MediaDao
+import com.mygallery.data.local.isAppOwnedEditedCopy
+import com.mygallery.data.local.toEntity
+import com.mygallery.data.local.toMediaItem
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -20,11 +26,30 @@ interface GalleryRepository {
         kotlinx.coroutines.flow.emptyFlow()
 
     fun observeMediaItem(id: String): Flow<MediaItem?>
+
+    /** Detail access is explicitly gated by the caller's biometric-unlocked state. */
+    fun observeMediaItemWithAccess(id: String, includeLocked: Boolean): Flow<MediaItem?> =
+        observeMediaItem(id)
+
+    fun observeLibraryItems(): Flow<List<MediaItem>>
+    fun observeFavoriteItems(): Flow<List<MediaItem>>
+    fun observeLockedItems(): Flow<List<MediaItem>>
+    fun observeTrashedItems(): Flow<List<MediaItem>>
+    fun searchMedia(query: String, fromTime: Long = 0L, toTime: Long = 0L): Flow<List<MediaItem>>
+
+    suspend fun itemsByIds(ids: List<String>): List<MediaItem>
+    suspend fun setFavorite(id: String, favorite: Boolean)
+    suspend fun setLocked(id: String, locked: Boolean)
+    suspend fun moveToTrash(id: String, trashedAt: Long = System.currentTimeMillis())
+    suspend fun restoreFromTrash(id: String)
+    suspend fun saveLocalCopy(item: MediaItem)
+    suspend fun deletePermanently(item: MediaItem)
 }
 
 @Singleton
 class RoomGalleryRepository @Inject constructor(
     private val dao: MediaDao,
+    @ApplicationContext private val context: Context,
 ) : GalleryRepository {
     override fun observeMediaItems(): Flow<PagingData<MediaItem>> =
         Pager(
@@ -48,5 +73,75 @@ class RoomGalleryRepository @Inject constructor(
         }.distinctUntilChanged()
 
     override fun observeMediaItem(id: String): Flow<MediaItem?> =
-        dao.observeItem(id).map { entity -> entity?.toMediaItem() }
+        dao.observeItemWithAccess(id, includeLocked = false).map { entity -> entity?.toMediaItem() }
+
+    override fun observeMediaItemWithAccess(id: String, includeLocked: Boolean): Flow<MediaItem?> =
+        dao.observeItemWithAccess(id, includeLocked).map { entity -> entity?.toMediaItem() }
+
+    override fun observeLibraryItems(): Flow<List<MediaItem>> =
+        dao.observeLibraryItems().map { entities -> entities.map { it.toMediaItem() } }
+
+    override fun observeFavoriteItems(): Flow<List<MediaItem>> =
+        dao.observeFavoriteItems().map { entities -> entities.map { it.toMediaItem() } }
+
+    override fun observeLockedItems(): Flow<List<MediaItem>> =
+        dao.observeLockedItems().map { entities -> entities.map { it.toMediaItem() } }
+
+    override fun observeTrashedItems(): Flow<List<MediaItem>> =
+        dao.observeTrashedItems().map { entities -> entities.map { it.toMediaItem() } }
+
+    override fun searchMedia(
+        query: String,
+        fromTime: Long,
+        toTime: Long,
+    ): Flow<List<MediaItem>> {
+        val trimmed = query.trim()
+        return dao.searchMedia(
+            query = trimmed,
+            pattern = if (trimmed.isEmpty()) "%%" else "%$trimmed%",
+            fromTime = fromTime,
+            toTime = toTime,
+        ).map { entities -> entities.map { it.toMediaItem() } }
+    }
+
+    override suspend fun itemsByIds(ids: List<String>): List<MediaItem> {
+        val distinct = ids.distinct()
+        if (distinct.isEmpty()) return emptyList()
+        return dao.itemsByIds(distinct).map { it.toMediaItem() }
+    }
+
+    override suspend fun setFavorite(id: String, favorite: Boolean) = dao.setFavorite(id, favorite)
+
+    override suspend fun setLocked(id: String, locked: Boolean) = dao.setLocked(id, locked)
+
+    override suspend fun moveToTrash(id: String, trashedAt: Long) {
+        // Do not restart the recovery clock when an already-trashed row is touched again.
+        dao.moveToTrash(id, trashedAt)
+    }
+
+    override suspend fun restoreFromTrash(id: String) {
+        val oldestAllowed = System.currentTimeMillis() - TRASH_RECOVERY_MILLIS
+        if (dao.restoreFromTrash(id, oldestAllowed) == 0) {
+            throw IllegalStateException("The 30-day trash recovery period has elapsed.")
+        }
+    }
+
+    override suspend fun saveLocalCopy(item: MediaItem) = dao.insertLocalItem(item.toEntity())
+
+    override suspend fun deletePermanently(item: MediaItem) {
+        // Never delete a TDLib cache file as a side effect of a database row deletion. Editor
+        // copies are app-owned and can be removed safely after their channel copy is irrelevant.
+        if (item.isLocalCopy) {
+            item.localPath?.let { path ->
+                if (!isAppOwnedEditedCopy(context, path)) {
+                    throw IllegalStateException("The local path is not an app-owned edited copy.")
+                }
+                val file = File(path)
+                if (file.exists() && !file.delete()) {
+                    throw IllegalStateException("The local edited copy could not be deleted.")
+                }
+            }
+        }
+        dao.deleteItem(item.id)
+    }
 }

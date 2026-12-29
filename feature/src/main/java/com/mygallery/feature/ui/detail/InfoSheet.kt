@@ -151,6 +151,15 @@ fun InfoSheet(
                 if (item == null) {
                     Text(stringResource(R.string.detail_not_found_message))
                 } else {
+                    if (item.isCompressedPhoto) {
+                        Text(
+                            text = "Compressed Telegram photo: only the posting date exists. " +
+                                "Telegram did not provide EXIF metadata for this post.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(bottom = 12.dp),
+                        )
+                    }
                     Text(
                         text = DateFormat.getDateTimeInstance().format(Date(item.takenAt)),
                         style = MaterialTheme.typography.titleMedium,
@@ -181,7 +190,21 @@ fun InfoSheet(
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
-                    ExifRows(item = item)
+                    if (item.isCompressedPhoto) {
+                        Text(
+                            text = stringResource(R.string.info_exif),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 16.dp),
+                        )
+                        Text(
+                            text = "EXIF is not available for this compressed photo post.",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    } else {
+                        ExifRows(item = item)
+                    }
                 }
             }
         }

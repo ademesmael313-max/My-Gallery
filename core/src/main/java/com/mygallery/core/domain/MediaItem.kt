@@ -44,6 +44,20 @@ data class MediaItem(
     val thumbnailDownloadState: DownloadState = DownloadState.NOT_DOWNLOADED,
     /** True only for a lightweight timeline placeholder, never for a Room entity. */
     val isPlaceholder: Boolean = false,
+    /** Original document name when Telegram supplied one; compressed photos may not have it. */
+    val fileName: String = "",
+    /** True for Telegram's compressed messagePhoto representation, not an original document. */
+    val isCompressedPhoto: Boolean = false,
+    val isFavorite: Boolean = false,
+    val isLocked: Boolean = false,
+    /** Zero means not trashed; otherwise this is the local trash timestamp in milliseconds. */
+    val trashedAt: Long = 0L,
+    /** True for an editor-created local copy rather than a channel message. */
+    val isLocalCopy: Boolean = false,
+    val smartLabels: List<String> = emptyList(),
+    val smartText: String = "",
+    val smartIndexedAt: Long = 0L,
+    val smartStatus: String = "PENDING",
 )
 
 data class TimelineMetadata(

@@ -4,6 +4,7 @@ import com.mygallery.core.domain.DownloadState
 import com.mygallery.core.domain.MediaKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MediaItemEntityTest {
@@ -124,6 +125,51 @@ class MediaItemEntityTest {
 
         assertEquals("/tmp/legacy.jpg", preserved.localPath)
         assertEquals(DownloadState.DOWNLOADED, preserved.downloadState)
+    }
+
+    @Test
+    fun `changed remote file invalidates the previous smart index`() {
+        val previous = MediaItemEntity(
+            id = "-100123:42",
+            chatId = -100123,
+            messageId = 42,
+            takenAt = 1_767_225_600_000,
+            width = 1080,
+            height = 1920,
+            localPath = "/tmp/old.jpg",
+            remoteFileId = "unique-old",
+            tdlibFileId = 7,
+            mimeType = "image/jpeg",
+            byteCount = 2_048,
+            kind = MediaKind.PHOTO,
+            downloadState = DownloadState.DOWNLOADED,
+            fileName = "old.jpg",
+            smartLabels = "dog",
+            smartText = "old receipt",
+            smartIndexedAt = 123L,
+            smartStatus = "INDEXED",
+        )
+        val incoming = previous.copy(
+            localPath = null,
+            remoteFileId = "unique-new",
+            tdlibFileId = 8,
+            downloadState = DownloadState.NOT_DOWNLOADED,
+            fileName = "",
+            isCompressedPhoto = true,
+            smartLabels = "",
+            smartText = "",
+            smartIndexedAt = 0L,
+            smartStatus = "PENDING",
+        )
+
+        val merged = incoming.withPreservedDownload(previous)
+
+        assertEquals("", merged.smartLabels)
+        assertEquals("", merged.smartText)
+        assertEquals(0L, merged.smartIndexedAt)
+        assertEquals("PENDING", merged.smartStatus)
+        assertEquals("", merged.fileName)
+        assertTrue(merged.isCompressedPhoto)
     }
 
     @Test

@@ -2,10 +2,10 @@
 
 A private, offline-first Android photo gallery backed by a user's Telegram channel through the
 official TDLib library. This branch contains the Phase 0 modular foundation, Phase 1 authentication
-and synchronization, the Phase 2 timeline/progressive-image pipeline, the Phase 3 photo viewer, and
-the Phase 4 adaptive navigation shell. Device acceptance remains pending; see
-[PHASE_1.md](PHASE_1.md), [PHASE_2.md](PHASE_2.md), [PHASE_3.md](PHASE_3.md), and
-[PHASE_4.md](PHASE_4.md).
+and synchronization, the Phase 2 timeline/progressive-image pipeline, the Phase 3 photo viewer,
+the Phase 4 adaptive navigation shell, and the Phase 5 library/backup feature set. Device acceptance
+remains pending; see [PHASE_1.md](PHASE_1.md), [PHASE_2.md](PHASE_2.md), [PHASE_3.md](PHASE_3.md),
+[PHASE_4.md](PHASE_4.md), and [PHASE_5.md](PHASE_5.md).
 
 ## Modules
 
@@ -13,8 +13,8 @@ the Phase 4 adaptive navigation shell. Device acceptance remains pending; see
 | --- | --- |
 | `app` | Application/activity entry point, build-time local configuration, Hilt binding, official JSONJava TDLib implementation, message mapping, and background sync/downloads |
 | `core` | Domain models, connectivity contract, TDLib state/sync contracts, color/typography/shape/spacing/motion tokens, and Material 3 themes |
-| `data` | Room v3 database/DAO/entities/migrations, countable Paging repository, timeline metadata, and Android connectivity implementation |
-| `feature` | Animated login, adaptive tab/rail navigation, timeline gallery/detail screens, MVVM ViewModels, gestures/selection, type-safe Navigation Compose routes, shared transitions, progressive Coil images, photo gestures/info sheet, and UI states |
+| `data` | Room v4 database/DAO/entities/migrations, countable Paging repository, timeline metadata, backup records, and Android connectivity implementation |
+| `feature` | Animated login, adaptive navigation, timeline/detail screens, search, albums, favorites, memories, backup/library controls, biometric lock, trash, editor, sharing/downloads, MVVM ViewModels, gestures/selection, and UI states |
 
 The project uses Kotlin, Compose, Material 3, dynamic color on supported devices, minSdk 26,
 MVVM/UDF-style state flows, Coroutines/Flow, Hilt, Room, Paging 3, Coil 3, type-safe Navigation
@@ -35,7 +35,7 @@ recovery. The performance target remains 60/120 fps with 20,000+ photos and is n
 - Asynchronous TDLib initialization with configuration/native error states and exact
   `FLOOD_WAIT_<seconds>` delay handling.
 - Existing Room-first gallery/detail behavior, loading, empty, error, and offline states.
-- No channel-photo delete operation.
+- No channel-photo delete operation in the Phase 0 foundation; Phase 5 adds only recovery-window-guarded deletion.
 
 ## Phase 1 source included
 
@@ -74,6 +74,18 @@ See [PHASE_2.md](PHASE_2.md) for implementation details and the remaining device
 - Scroll-direction bar visibility and a selection action toolbar backed by shared grid state.
 - Type-safe tab routes with saved back stacks and restored lazy-list state. See
   [PHASE_4.md](PHASE_4.md) for the destination-content boundary and remaining device checks.
+
+## Phase 5 source included
+
+- Original-document device backup with duplicate detection, retry-safe verification, progress,
+  Wi-Fi/charging options, and verified-only cleanup.
+- Search, custom/native/hashtag albums, favorites, on-device ML Kit labels/OCR, memories, and
+  biometric locked-folder behavior.
+- Non-destructive editing, 30-day trash recovery with guarded cleanup, and single/multiple
+  sharing and downloads. Compressed Telegram photo info sheets explicitly disclose the lack of EXIF.
+
+See [PHASE_5.md](PHASE_5.md) for implementation details and the separate channel-rights, ML Kit,
+biometric, and device validation gates.
 
 ## Toolchain pins
 
@@ -160,11 +172,12 @@ checklists and current validation boundaries are in [PHASE_0.md](PHASE_0.md) and
 ## Current implementation boundary
 
 The source now contains Phase 1 authentication, sync, live-update, download, and logout paths,
-the Phase 2 timeline and progressive-image pipeline, the Phase 3 photo viewer, and the Phase 4
-adaptive navigation shell. A clean checkout
+the Phase 2 timeline and progressive-image pipeline, the Phase 3 photo viewer, the Phase 4
+adaptive navigation shell, and the Phase 5 library/backup feature set. A clean checkout
 still needs the native build step before TDLib can initialize on a device. This workspace has no
-Android SDK or full Android Gradle toolchain; pure-Kotlin checks were run with a temporary compiler,
-but Android compilation, APK generation, installation, and device acceptance tests have not run. No
+Android SDK or full Android Gradle toolchain; tree-sitter syntax and focused source/schema checks
+were run, but Kotlin/Android compilation, APK generation, installation, and device acceptance tests
+have not run. No
 synchronization, “new post within seconds,” or large-gallery performance result is claimed without a
 configured-device test. The 20,000-item performance test remains a later gate.
 
@@ -178,6 +191,8 @@ configured-device test. The 20,000-item performance test remains a later gate.
   visible-window downloads; Android/device acceptance remains pending.
 - **Phase 3 (merged):** photo viewer gestures, shared transitions, predictive back,
   metadata/EXIF sheet, ambient color, and animation-scale handling; device acceptance pending.
+- **Phase 5 (current branch):** library organization, backup, ML indexing, memories, editing,
+  trash recovery, biometric lock, and sharing/downloading; build and device acceptance pending.
 - **Phase 4 source (this branch):** adaptive pill/rail navigation, scroll-aware bar visibility,
   selection actions, and saved tab state; device acceptance pending.
 - **Later:** data-driven Search/Albums/Library destinations, hardening, process-death/WorkManager

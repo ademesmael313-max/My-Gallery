@@ -1,0 +1,524 @@
+@file:OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
+
+package com.mygallery.feature.ui.library
+
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.content.ContextCompat
+import com.mygallery.core.backup.BackupItem
+import com.mygallery.core.backup.BackupState
+import com.mygallery.core.domain.GalleryAlbum
+import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.isTrashRecoveryAvailable
+import com.mygallery.core.domain.trashExpiresAt
+import com.mygallery.feature.R
+import com.mygallery.feature.ui.components.MediaImage
+import com.mygallery.feature.ui.detail.DetailScreen
+import com.mygallery.feature.ui.navigation.GalleryTab
+import java.text.DateFormat
+import java.util.Date
+
+/** Real Phase 5 destinations; Photos keeps its original paging and shared-element timeline. */
+@Composable
+fun Phase5TabScreen(
+    tab: GalleryTab,
+    sharedTransitionScope: SharedTransitionScope,
+    viewModel: LibraryViewModel = hiltViewModel(),
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var viewerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var viewerInitial by remember { mutableStateOf<MediaItem?>(null) }
+    var viewerSequence by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    fun open(item: MediaItem, sequence: List<MediaItem>) {
+        viewerInitial = item
+        viewerSequence = sequence.ifEmpty { listOf(item) }.map { it.id }
+        viewerId = item.id
+    }
+
+    val lockedViewerId = viewerId?.takeIf { id -> state.lockedItems.any { it.id == id } }
+    val accessibleSequence = viewerSequence.filter { id ->
+        state.unlocked || state.lockedItems.none { it.id == id }
+    }
+    LaunchedEffect(lockedViewerId, state.unlocked) {
+        if (lockedViewerId != null && !state.unlocked) {
+            viewerId = null
+            viewerInitial = null
+            viewerSequence = emptyList()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        when (tab) {
+            GalleryTab.SEARCH -> SearchContent(state, viewModel, ::open, viewerId == null)
+            GalleryTab.ALBUMS -> AlbumsContent(state, viewModel, ::open, viewerId == null)
+            GalleryTab.LIBRARY -> LibraryContent(
+                state,
+                viewModel,
+                ::open,
+                downloadsEnabled = viewerId == null,
+            )
+            GalleryTab.PHOTOS -> Unit
+        }
+        val id = viewerId
+        if (id != null && (lockedViewerId == null || state.unlocked)) {
+            DetailScreen(
+                mediaId = id,
+                initialItem = viewerInitial,
+                viewerSequence = accessibleSequence,
+                includeLocked = state.unlocked,
+                sharedTransitionScope = sharedTransitionScope,
+                onDismiss = { viewerId = null },
+                onCurrentMediaChanged = { viewerId = it },
+                onCurrentItemChanged = { viewerInitial = it },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchContent(
+    state: LibraryUiState,
+    viewModel: LibraryViewModel,
+    onOpen: (MediaItem, List<MediaItem>) -> Unit,
+    downloadsEnabled: Boolean,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var date by rememberSaveable { mutableStateOf("") }
+    var month by rememberSaveable { mutableStateOf("") }
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+        Text("Search your gallery", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "Caption, file name, ML labels, OCR text, date, or month. Locked photos stay excluded.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(vertical = 8.dp),
+        )
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("Caption or file name") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+        )
+        Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            OutlinedTextField(
+                value = date,
+                onValueChange = { date = it },
+                label = { Text("Date yyyy-MM-dd") },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+            )
+            Spacer(Modifier.width(8.dp))
+            OutlinedTextField(
+                value = month,
+                onValueChange = { month = it },
+                label = { Text("Month yyyy-MM") },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+            )
+        }
+        Button(
+            onClick = { viewModel.search(query, date, month) },
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        ) { Text("Search") }
+        state.message?.let { Message(it) }
+        PhotoGrid(
+            items = state.searchResults,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            selectedIds = state.selectedIds,
+            onOpen = { item -> onOpen(item, state.searchResults) },
+            onSelectionChanged = viewModel::toggleSelection,
+            onVisibleItemsChanged = viewModel::setVisibleItems,
+            downloadsEnabled = downloadsEnabled,
+        )
+    }
+}
+
+@Composable
+private fun AlbumsContent(
+    state: LibraryUiState,
+    viewModel: LibraryViewModel,
+    onOpen: (MediaItem, List<MediaItem>) -> Unit,
+    downloadsEnabled: Boolean,
+) {
+    var newAlbumTitle by rememberSaveable { mutableStateOf("") }
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+        item {
+            Text("Memories & albums", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "On this day and this month's auto-playing pan/zoom reel exclude locked and trashed photos.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
+        }
+        if (state.selectedIds.isNotEmpty()) {
+            item {
+                OutlinedTextField(
+                    value = newAlbumTitle,
+                    onValueChange = { newAlbumTitle = it },
+                    label = { Text("New album title") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                Button(
+                    onClick = {
+                        viewModel.createAlbum(newAlbumTitle, state.selectedIds)
+                        newAlbumTitle = ""
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                ) { Text("Create album from ${state.selectedIds.size} selected photo(s)") }
+            }
+        }
+        if (state.onThisDay.isNotEmpty()) {
+            item { SectionTitle("On this day") }
+            item {
+                PhotoStrip(
+                    state.onThisDay,
+                    state.selectedIds,
+                    onOpen,
+                    viewModel::toggleSelection,
+                    onVisibleItemsChanged = viewModel::setVisibleItems,
+                    downloadsEnabled = downloadsEnabled,
+                )
+            }
+        }
+        if (state.memories.isNotEmpty()) {
+            item { SectionTitle("Monthly memories") }
+            item {
+                MemoryReel(
+                    state.memories,
+                    onOpen,
+                    onVisibleItemsChanged = viewModel::setVisibleItems,
+                    downloadsEnabled = downloadsEnabled,
+                )
+            }
+        }
+        item { SectionTitle("Albums") }
+        if (state.albums.isEmpty()) item { EmptyText("No albums or caption hashtags yet.") }
+        items(state.albums, key = { it.id }) { album ->
+            AlbumCard(
+                album = album,
+                allItems = state.items,
+                selectedIds = state.selectedIds,
+                onOpen = onOpen,
+                onSelectionChanged = viewModel::toggleSelection,
+                onAddSelected = viewModel::addSelectedToAlbum,
+                onRemoveSelected = viewModel::removeSelectedFromAlbum,
+                onVisibleItemsChanged = viewModel::setVisibleItems,
+                downloadsEnabled = downloadsEnabled,
+            )
+        }
+        item { SectionTitle("Favorites") }
+        if (state.favorites.isEmpty()) item { EmptyText("Mark a photo as a favorite from the Library tab.") }
+        item {
+            PhotoStrip(
+                state.favorites,
+                state.selectedIds,
+                onOpen,
+                viewModel::toggleSelection,
+                onVisibleItemsChanged = viewModel::setVisibleItems,
+                downloadsEnabled = downloadsEnabled,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlbumCard(
+    album: GalleryAlbum,
+    allItems: List<MediaItem>,
+    selectedIds: Set<String>,
+    onOpen: (MediaItem, List<MediaItem>) -> Unit,
+    onSelectionChanged: (String) -> Unit,
+    onAddSelected: (String) -> Unit,
+    onRemoveSelected: (String) -> Unit,
+    onVisibleItemsChanged: (List<MediaItem>) -> Unit,
+    downloadsEnabled: Boolean,
+) {
+    val albumItems = allItems.filter { it.id in album.itemIds.toSet() }
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        colors = CardDefaults.cardColors(),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    album.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                Text("${album.itemIds.size} photo(s)", style = MaterialTheme.typography.bodySmall)
+            }
+            if (album.automatic) Text("Automatic caption hashtag album", style = MaterialTheme.typography.labelSmall)
+            if (album.id.startsWith("custom:") && selectedIds.isNotEmpty()) {
+                Row {
+                    TextButton(onClick = { onAddSelected(album.id) }) { Text("Add selected") }
+                    TextButton(onClick = { onRemoveSelected(album.id) }) { Text("Remove selected") }
+                }
+            }
+            if (albumItems.isNotEmpty()) {
+                PhotoStrip(
+                    albumItems,
+                    selectedIds,
+                    onOpen,
+                    onSelectionChanged,
+                    onVisibleItemsChanged = onVisibleItemsChanged,
+                    downloadsEnabled = downloadsEnabled,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemoryReel(
+    items: List<MediaItem>,
+    onOpen: (MediaItem, List<MediaItem>) -> Unit,
+    onVisibleItemsChanged: (List<MediaItem>) -> Unit,
+    downloadsEnabled: Boolean,
+) {
+    var index by rememberSaveable { mutableStateOf(0) }
+    var playing by rememberSaveable { mutableStateOf(true) }
+    val safeIndex = if (items.isEmpty()) 0 else index % items.size
+    val item = items.getOrNull(safeIndex) ?: return
+    LaunchedEffect(item.id, downloadsEnabled) {
+        if (downloadsEnabled) onVisibleItemsChanged(listOf(item))
+    }
+    val transition = rememberInfiniteTransition(label = "memory-pan-zoom")
+    val scale by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.14f,
+        animationSpec = infiniteRepeatable(tween(6_000), RepeatMode.Reverse),
+        label = "memory-scale",
+    )
+    val pan by transition.animateFloat(
+        initialValue = -10f,
+        targetValue = 10f,
+        animationSpec = infiniteRepeatable(tween(8_000), RepeatMode.Reverse),
+        label = "memory-pan",
+    )
+    LaunchedEffect(playing, items.size) {
+        if (playing) {
+            while (true) {
+                kotlinx.coroutines.delay(4_000L)
+                index = (index + 1) % items.size
+            }
+        }
+    }
+    Card(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Column {
+            Box(
+                modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp))
+                    .clickable { onOpen(item, items) },
+            ) {
+                MediaImage(
+                    item = item,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = pan
+                    },
+                )
+                IconButton(
+                    onClick = { playing = !playing },
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = if (playing) "Pause memories" else "Play memories",
+                        tint = androidx.compose.ui.graphics.Color.White,
+                    )
+                }
+            }
+            Text(
+                "${safeIndex + 1}/${items.size}  ${item.caption.ifBlank { item.fileName }}",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun PhotoStrip(
+    items: List<MediaItem>,
+    selectedIds: Set<String>,
+    onOpen: (MediaItem, List<MediaItem>) -> Unit,
+    onSelectionChanged: (String) -> Unit,
+    onVisibleItemsChanged: (List<MediaItem>) -> Unit = {},
+    downloadsEnabled: Boolean = true,
+) {
+    val listState = rememberLazyListState()
+    val visibleIndexes = listState.layoutInfo.visibleItemsInfo.map { it.index }
+    LaunchedEffect(visibleIndexes, items, downloadsEnabled) {
+        if (downloadsEnabled) {
+            onVisibleItemsChanged(visibleIndexes.sorted().mapNotNull { items.getOrNull(it) })
+        }
+    }
+    LazyRow(
+        state = listState,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+    ) {
+        items(items, key = { it.id }) { item ->
+            PhotoTile(
+                item = item,
+                selected = item.id in selectedIds,
+                onOpen = { onOpen(item, items) },
+                onSelectionChanged = onSelectionChanged,
+                modifier = Modifier.width(132.dp).padding(end = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun PhotoGrid(
+    items: List<MediaItem>,
+    modifier: Modifier = Modifier,
+    selectedIds: Set<String>,
+    onOpen: (MediaItem, List<MediaItem>) -> Unit,
+    onSelectionChanged: (String) -> Unit,
+    onVisibleItemsChanged: (List<MediaItem>) -> Unit = {},
+    downloadsEnabled: Boolean = true,
+) {
+    val listState = rememberLazyGridState()
+    val visibleIndexes = listState.layoutInfo.visibleItemsInfo.map { it.index }
+    LaunchedEffect(visibleIndexes, items, downloadsEnabled) {
+        if (downloadsEnabled) {
+            onVisibleItemsChanged(visibleIndexes.sorted().mapNotNull { items.getOrNull(it) })
+        }
+    }
+    LazyVerticalGrid(
+        state = listState,
+        columns = GridCells.Fixed(3),
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        gridItems(items, key = { it.id }) { item ->
+            PhotoTile(
+                item = item,
+                selected = item.id in selectedIds,
+                onOpen = { onOpen(item, items) },
+                onSelectionChanged = onSelectionChanged,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhotoTile(
+    item: MediaItem,
+    selected: Boolean,
+    onOpen: () -> Unit,
+    onSelectionChanged: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier = modifier.aspectRatio(1f)) {
+        MediaImage(
+            item = item,
+            modifier = Modifier.fillMaxSize().clickable(onClick = onOpen),
+        )
+        Checkbox(
+            checked = selected,
+            onCheckedChange = { onSelectionChanged(item.id) },
+            modifier = Modifier.align(Alignment.TopEnd),
+        )
+        if (item.isFavorite) {
+            Text(
+                "♥",
+                modifier = Modifier.align(Alignment.BottomStart).padding(4.dp),
+                color = androidx.compose.ui.graphics.Color.White,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SectionTitle(title: String) {
+    Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
+}
+
+@Composable
+internal fun EmptyText(text: String) {
+    Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 8.dp))
+}
+
+@Composable
+internal fun Message(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
+}

@@ -55,7 +55,8 @@ class GalleryViewModel @Inject constructor(
 
     fun setVisibleItems(items: List<MediaItem>) {
         tdlibController.setVisibleItems(
-            items.distinctBy { it.id }.map { item ->
+            items.filter { !it.isLocked && it.trashedAt == 0L }
+                .distinctBy { it.id }.map { item ->
                 VisibleMediaDownload(
                     mediaId = item.id,
                     fullFileId = item.tdlibFileId,

@@ -1,19 +1,36 @@
 package com.mygallery
 
 import android.app.Application
+import androidx.hilt.work.HiltWorkerFactory
+import androidx.work.Configuration
+import com.mygallery.backup.Phase5WorkScheduler
+import com.mygallery.backup.scheduleTrashCleanup
 import com.mygallery.core.tdlib.TdlibController
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 
 @HiltAndroidApp
-class MyGalleryApplication : Application() {
+class MyGalleryApplication : Application(), Configuration.Provider {
     @Inject
     lateinit var tdlibController: TdlibController
+
+    @Inject
+    lateinit var workerFactory: HiltWorkerFactory
+
+    @Inject
+    lateinit var phase5WorkScheduler: Phase5WorkScheduler
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder()
+            .setWorkerFactory(workerFactory)
+            .build()
 
     override fun onCreate() {
         super.onCreate()
         // Start asynchronously; missing configuration or native code is shown as UI state.
         tdlibController.start()
+        phase5WorkScheduler.scheduleSmartIndex()
+        scheduleTrashCleanup(this)
     }
 
     override fun onTerminate() {

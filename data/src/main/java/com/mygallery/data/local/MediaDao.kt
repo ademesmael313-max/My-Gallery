@@ -11,15 +11,87 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface MediaDao {
-    @Query("SELECT * FROM media_items ORDER BY taken_at DESC, message_id DESC")
+    @Query("SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC, message_id DESC")
     fun observePagedItems(): PagingSource<Int, MediaItemEntity>
 
-    @Query("SELECT * FROM media_items WHERE id = :id")
+    @Query("SELECT * FROM media_items WHERE id = :id AND is_locked = 0")
     fun observeItem(id: String): Flow<MediaItemEntity?>
 
+    @Query("SELECT * FROM media_items WHERE id = :id AND (:includeLocked = 1 OR is_locked = 0)")
+    fun observeItemWithAccess(id: String, includeLocked: Boolean): Flow<MediaItemEntity?>
+
     /** Lightweight dates and stable IDs let the timeline address unloaded Paging placeholders. */
-    @Query("SELECT id, message_id, taken_at FROM media_items ORDER BY taken_at DESC, message_id DESC")
+    @Query("SELECT id, message_id, taken_at FROM media_items WHERE is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC, message_id DESC")
     fun observeTimelineMetadata(): Flow<List<TimelineMetadataEntity>>
+
+    @Query("SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC, message_id DESC")
+    fun observeLibraryItems(): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE is_favorite = 1 AND is_locked = 0 AND trashed_at = 0 ORDER BY taken_at DESC")
+    fun observeFavoriteItems(): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE is_locked = 1 ORDER BY taken_at DESC")
+    fun observeLockedItems(): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE trashed_at > 0 AND is_locked = 0 ORDER BY trashed_at DESC")
+    fun observeTrashedItems(): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE trashed_at > 0 ORDER BY trashed_at DESC")
+    suspend fun trashedItems(): List<MediaItemEntity>
+
+    @Query(
+        "SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 " +
+            "AND (:query = '' OR caption LIKE :pattern OR file_name LIKE :pattern OR " +
+            "local_path LIKE :pattern OR remote_file_id LIKE :pattern OR id LIKE :pattern OR " +
+            "CAST(tdlib_file_id AS TEXT) LIKE :pattern OR CAST(message_id AS TEXT) LIKE :pattern OR " +
+            "smart_labels LIKE :pattern OR smart_text LIKE :pattern) " +
+            "AND (:fromTime = 0 OR taken_at >= :fromTime) " +
+            "AND (:toTime = 0 OR taken_at <= :toTime) " +
+            "ORDER BY taken_at DESC, message_id DESC",
+    )
+    fun searchMedia(
+        query: String,
+        pattern: String,
+        fromTime: Long,
+        toTime: Long,
+    ): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE id IN (:ids) AND is_locked = 0")
+    suspend fun itemsByIds(ids: List<String>): List<MediaItemEntity>
+
+    @Query("SELECT * FROM media_items WHERE smart_status = 'PENDING' AND local_path IS NOT NULL ORDER BY taken_at DESC LIMIT :limit")
+    suspend fun pendingSmartItems(limit: Int): List<MediaItemEntity>
+
+    @Query("UPDATE media_items SET smart_status = :status, smart_labels = :labels, smart_text = :text, smart_indexed_at = :indexedAt WHERE id = :id")
+    suspend fun updateSmartIndex(
+        id: String,
+        status: String,
+        labels: String,
+        text: String,
+        indexedAt: Long,
+    )
+
+    @Query("UPDATE media_items SET smart_status = 'PENDING' WHERE id = :id")
+    suspend fun markSmartIndexPending(id: String)
+
+    @Query("UPDATE media_items SET is_favorite = :favorite WHERE id = :id")
+    suspend fun setFavorite(id: String, favorite: Boolean)
+
+    @Query("UPDATE media_items SET is_locked = :locked WHERE id = :id")
+    suspend fun setLocked(id: String, locked: Boolean)
+
+    @Query("UPDATE media_items SET trashed_at = :trashedAt WHERE id = :id AND trashed_at = 0")
+    suspend fun moveToTrash(id: String, trashedAt: Long): Int
+
+    /** Restore only while the strict 30-day recovery interval is still open. */
+    @Query("UPDATE media_items SET trashed_at = 0 WHERE id = :id AND trashed_at > :oldestRestoreTime")
+    suspend fun restoreFromTrash(id: String, oldestRestoreTime: Long): Int
+
+    @Query("DELETE FROM media_items WHERE id = :id")
+    suspend fun deleteItem(id: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLocalItem(item: MediaItemEntity)
 
     @Query("SELECT * FROM media_items WHERE chat_id = :chatId")
     suspend fun itemsForChat(chatId: Long): List<MediaItemEntity>
@@ -125,6 +197,24 @@ interface MediaDao {
     @Query("UPDATE media_items SET thumbnail_download_state = :state WHERE thumbnail_file_id = :fileId")
     suspend fun markThumbnailDownloadFailed(fileId: Int, state: DownloadState)
 
+    @Query("SELECT * FROM backup_items ORDER BY updated_at DESC")
+    fun observeBackups(): Flow<List<BackupItemEntity>>
+
+    @Query("SELECT * FROM backup_items WHERE id = :id")
+    suspend fun backupById(id: String): BackupItemEntity?
+
+    @Query("SELECT * FROM backup_items WHERE source_uri = :uri LIMIT 1")
+    suspend fun backupBySourceUri(uri: String): BackupItemEntity?
+
+    @Query("SELECT * FROM backup_items WHERE content_hash = :hash AND id != :excludeId LIMIT 1")
+    suspend fun backupByHash(hash: String, excludeId: String): BackupItemEntity?
+
+    @Query("SELECT * FROM backup_items WHERE state IN ('PENDING', 'UPLOADING') ORDER BY created_at LIMIT :limit")
+    suspend fun pendingBackups(limit: Int): List<BackupItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun replaceBackup(item: BackupItemEntity)
+
     @Query("SELECT * FROM channel_sync_state WHERE filter = :filter")
     suspend fun syncState(filter: String): ChannelSyncStateEntity?
 
@@ -133,6 +223,9 @@ interface MediaDao {
 
     @Query("DELETE FROM channel_sync_state")
     suspend fun clearSyncStates()
+
+    @Query("DELETE FROM backup_items")
+    suspend fun clearBackups()
 
     /** Atomically indexes a successful page and advances only its own resumable cursor. */
     @Transaction
@@ -171,5 +264,6 @@ interface MediaDao {
     suspend fun clearCache() {
         clearMedia()
         clearSyncStates()
+        clearBackups()
     }
 }
