@@ -206,11 +206,20 @@ interface MediaDao {
     @Query("SELECT * FROM backup_items WHERE source_uri = :uri LIMIT 1")
     suspend fun backupBySourceUri(uri: String): BackupItemEntity?
 
-    @Query("SELECT * FROM backup_items WHERE content_hash = :hash AND id != :excludeId LIMIT 1")
-    suspend fun backupByHash(hash: String, excludeId: String): BackupItemEntity?
+    @Query("SELECT * FROM backup_items WHERE content_hash = :hash AND state = 'VERIFIED' AND id != :excludeId LIMIT 1")
+    suspend fun verifiedBackupByHash(hash: String, excludeId: String): BackupItemEntity?
 
-    @Query("SELECT * FROM backup_items WHERE state IN ('PENDING', 'UPLOADING') ORDER BY created_at LIMIT :limit")
+    @Query("SELECT * FROM backup_items WHERE content_hash = :hash AND id != :excludeId AND state != 'FAILED' ORDER BY created_at, id")
+    suspend fun activeBackupsByHash(hash: String, excludeId: String): List<BackupItemEntity>
+
+    @Query("SELECT * FROM backup_items WHERE state IN ('PENDING', 'UPLOADING', 'RETRY') ORDER BY created_at, id LIMIT :limit")
     suspend fun pendingBackups(limit: Int): List<BackupItemEntity>
+
+    @Query("SELECT * FROM backup_items WHERE state = 'RECONCILE' ORDER BY created_at, id LIMIT :limit")
+    suspend fun reconciliationBackups(limit: Int): List<BackupItemEntity>
+
+    @Query("UPDATE backup_items SET state = 'RECONCILE', error_message = :message, updated_at = :updatedAt WHERE state = 'UPLOADING'")
+    suspend fun markUploadingForReconciliation(message: String, updatedAt: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun replaceBackup(item: BackupItemEntity)

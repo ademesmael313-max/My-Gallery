@@ -83,9 +83,23 @@ interface TdlibController {
         mimeType: String,
         onProgress: suspend (Int) -> Unit = {},
         onMessageSent: suspend (Long) -> Unit = {},
+        caption: String = fileName,
+        onSendStarted: suspend () -> Unit = {},
     ): UploadedDocument = throw UnsupportedOperationException("Channel upload is not available.")
 
-    /** Re-checks a previously sent message without uploading the local file again. */
+    /**
+     * Finds and verifies an existing backup document without sending a new message. A null result
+     * means both local outgoing history and channel search found no matching marker. If a matching
+     * message exists but cannot be verified, this method throws instead of returning null.
+     */
+    suspend fun findUploadedDocument(
+        idempotencyToken: String,
+        expectedSize: Long,
+        onProgress: suspend (Int) -> Unit = {},
+        onMessageSent: suspend (Long) -> Unit = {},
+    ): UploadedDocument? = throw UnsupportedOperationException("Document recovery is not available.")
+
+    /** Re-checks a previously sent persistent message ID without uploading the local file again. */
     suspend fun verifyDocument(messageId: Long, expectedSize: Long): UploadedDocument =
         throw UnsupportedOperationException("Document verification is not available.")
 

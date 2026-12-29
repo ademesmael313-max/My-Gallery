@@ -11,6 +11,7 @@ import com.mygallery.core.backup.BackupState
     tableName = "backup_items",
     indices = [
         Index(value = ["content_hash"]),
+        Index(value = ["idempotency_token"]),
         Index(value = ["source_uri"], unique = true),
     ],
 )
@@ -30,6 +31,10 @@ data class BackupItemEntity(
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
     @ColumnInfo(name = "verified_at") val verifiedAt: Long = 0L,
     @ColumnInfo(name = "source_deleted_at") val sourceDeletedAt: Long = 0L,
+    /** A stable marker for reconciling a send whose response was lost. */
+    @ColumnInfo(name = "idempotency_token", defaultValue = "") val idempotencyToken: String = "",
+    /** True once TDLib may have accepted the send, including after a process crash. */
+    @ColumnInfo(name = "send_attempted", defaultValue = "0") val sendAttempted: Boolean = false,
 )
 
 fun BackupItemEntity.toBackupItem(): BackupItem = BackupItem(
@@ -44,6 +49,7 @@ fun BackupItemEntity.toBackupItem(): BackupItem = BackupItem(
     errorMessage = errorMessage,
     remoteMessageId = remoteMessageId,
     remoteFileId = remoteFileId,
+    idempotencyToken = idempotencyToken,
     createdAt = createdAt,
     updatedAt = updatedAt,
     verifiedAt = verifiedAt,

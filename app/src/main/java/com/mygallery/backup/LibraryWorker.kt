@@ -7,6 +7,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Result
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.google.mlkit.vision.common.InputImage
@@ -38,9 +39,20 @@ class LibraryWorker @AssistedInject constructor(
     private val backupManager: BackupManager,
 ) : CoroutineWorker(context, workerParams) {
     override suspend fun doWork(): Result {
-        backupManager.processPending()
-        // Failures stay in Room and can be retried explicitly; do not create an infinite retry loop.
-        return Result.success()
+        val shouldRetry = backupManager.processPending() && !backupManager.isPaused
+        if (!shouldRetry) return Result.success()
+        // Ordinary queue drainage is not limited. Transient failures get a bounded number of
+        // attempts; the durable row remains available for manual retry or application restart.
+        if (!backupManager.lastRunHadRetryableFailure ||
+            runAttemptCount < MAX_BACKUP_RETRY_ATTEMPTS - 1
+        ) {
+            return Result.retry()
+        }
+        return Result.failure()
+    }
+
+    private companion object {
+        const val MAX_BACKUP_RETRY_ATTEMPTS = 5
     }
 }
 

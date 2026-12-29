@@ -13,14 +13,16 @@ remains pending; see [PHASE_1.md](PHASE_1.md), [PHASE_2.md](PHASE_2.md), [PHASE_
 | --- | --- |
 | `app` | Application/activity entry point, build-time local configuration, Hilt binding, official JSONJava TDLib implementation, message mapping, and background sync/downloads |
 | `core` | Domain models, connectivity contract, TDLib state/sync contracts, color/typography/shape/spacing/motion tokens, and Material 3 themes |
-| `data` | Room v4 database/DAO/entities/migrations, countable Paging repository, timeline metadata, backup records, and Android connectivity implementation |
+| `data` | Room v5 database/DAO/entities/migrations, countable Paging repository, timeline metadata, backup records, and Android connectivity implementation |
 | `feature` | Animated login, adaptive navigation, timeline/detail screens, search, albums, favorites, memories, backup/library controls, biometric lock, trash, editor, sharing/downloads, MVVM ViewModels, gestures/selection, and UI states |
 
 The project uses Kotlin, Compose, Material 3, dynamic color on supported devices, minSdk 26,
 MVVM/UDF-style state flows, Coroutines/Flow, Hilt, Room, Paging 3, Coil 3, type-safe Navigation
 Compose, and `SharedTransitionLayout`. Background synchronization uses the application
-coroutine scope and persists its cursors in Room; it is not claimed as WorkManager/process-death
-recovery. The performance target remains 60/120 fps with 20,000+ photos and is not measured yet.
+coroutine scope and persists its cursors in Room; channel-history synchronization is not claimed as
+WorkManager/process-death recovery. The device-backup queue separately uses durable Room state and
+WorkManager restart/backoff recovery. The performance target remains 60/120 fps with 20,000+ photos
+and is not measured yet.
 
 ## Phase 0 foundation
 
@@ -77,8 +79,8 @@ See [PHASE_2.md](PHASE_2.md) for implementation details and the remaining device
 
 ## Phase 5 source included
 
-- Original-document device backup with duplicate detection, retry-safe verification, progress,
-  Wi-Fi/charging options, and verified-only cleanup.
+- Original-document device backup with durable pause/resume, duplicate detection, progress,
+  Wi-Fi/charging options, marker-based restart/network reconciliation, and verified-only cleanup.
 - Search, custom/native/hashtag albums, favorites, on-device ML Kit labels/OCR, memories, and
   biometric locked-folder behavior.
 - Non-destructive editing, 30-day trash recovery with guarded cleanup, and single/multiple
@@ -175,11 +177,11 @@ The source now contains Phase 1 authentication, sync, live-update, download, and
 the Phase 2 timeline and progressive-image pipeline, the Phase 3 photo viewer, the Phase 4
 adaptive navigation shell, and the Phase 5 library/backup feature set. A clean checkout
 still needs the native build step before TDLib can initialize on a device. This workspace has no
-Android SDK or full Android Gradle toolchain; tree-sitter syntax and focused source/schema checks
-were run, but Kotlin/Android compilation, APK generation, installation, and device acceptance tests
-have not run. No
-synchronization, “new post within seconds,” or large-gallery performance result is claimed without a
-configured-device test. The 20,000-item performance test remains a later gate.
+Android SDK or full Android Gradle toolchain. Tree-sitter parsing, focused JVM compilation with
+temporary platform stubs, and parser/SQLite checks passed; full Android/Gradle compilation, APK
+generation, installation, and device acceptance tests have not run. No synchronization, “new post
+within seconds,” or large-gallery performance result is claimed without a configured-device test.
+See `PHASE_5.md` for the exact checks; the 20,000-item performance test remains a later gate.
 
 ## Phase history
 
@@ -195,5 +197,5 @@ configured-device test. The 20,000-item performance test remains a later gate.
   trash recovery, biometric lock, and sharing/downloading; build and device acceptance pending.
 - **Phase 4 source (this branch):** adaptive pill/rail navigation, scroll-aware bar visibility,
   selection actions, and saved tab state; device acceptance pending.
-- **Later:** data-driven Search/Albums/Library destinations, hardening, process-death/WorkManager
-  recovery if required, and performance validation.
+- **Later:** data-driven Search/Albums/Library destinations, remaining hardening, process-death
+  recovery for other background features, and performance validation.

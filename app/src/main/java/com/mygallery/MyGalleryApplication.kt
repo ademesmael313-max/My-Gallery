@@ -3,6 +3,7 @@ package com.mygallery
 import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
+import com.mygallery.backup.BackupManager
 import com.mygallery.backup.Phase5WorkScheduler
 import com.mygallery.backup.scheduleTrashCleanup
 import com.mygallery.core.tdlib.TdlibController
@@ -20,6 +21,9 @@ class MyGalleryApplication : Application(), Configuration.Provider {
     @Inject
     lateinit var phase5WorkScheduler: Phase5WorkScheduler
 
+    @Inject
+    lateinit var backupManager: BackupManager
+
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
@@ -30,6 +34,7 @@ class MyGalleryApplication : Application(), Configuration.Provider {
         // Start asynchronously; missing configuration or native code is shown as UI state.
         tdlibController.start()
         phase5WorkScheduler.scheduleSmartIndex()
+        backupManager.restoreAfterRestart()
         scheduleTrashCleanup(this)
     }
 
