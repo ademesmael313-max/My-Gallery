@@ -21,6 +21,7 @@ import com.mygallery.core.domain.SearchRequest
 import com.mygallery.core.domain.SearchSuggestion
 import com.mygallery.core.domain.buildAlbums
 import com.mygallery.core.domain.dayDateRange
+import com.mygallery.core.domain.isNewEditedCopy
 import com.mygallery.core.domain.isTrashRecoveryAvailable
 import com.mygallery.core.domain.monthDateRange
 import com.mygallery.core.domain.monthlyMemoryItems
@@ -569,22 +570,33 @@ class LibraryViewModel @Inject constructor(
     fun closeEditor() = mutableState.update { it.copy(editingItem = null) }
 
     fun saveEdit(edit: PhotoEdit) {
-        val item = mutableState.value.editingItem ?: return
-        if (findItem(item.id)?.trashedAt != 0L ||
-            item.isLocked && !mutableState.value.unlocked
-        ) {
+        val state = mutableState.value
+        val item = state.editingItem ?: return
+        if (state.busy) return
+        if (findItem(item.id)?.trashedAt != 0L || item.isLocked && !state.unlocked) {
             mutableState.update { it.copy(message = "Unlock the folder and restore the photo before editing.") }
             return
         }
+        mutableState.update { it.copy(busy = true, message = null) }
         viewModelScope.launch {
             try {
                 val copy = photoEditor.saveCopy(item, edit)
+                if (!isNewEditedCopy(item, copy)) {
+                    throw IllegalStateException("The edited copy must have a new ID and file.")
+                }
                 repository.saveLocalCopy(copy)
-                mutableState.update { state ->
-                    state.copy(editingItem = null, message = "Saved a new edited copy; the original is unchanged.")
+                mutableState.update { current ->
+                    current.copy(
+                        editingItem = null,
+                        message = "Saved a new edited copy; the original is unchanged.",
+                    )
                 }
             } catch (error: Exception) {
-                mutableState.update { it.copy(message = error.message ?: "The edit could not be saved.") }
+                mutableState.update {
+                    it.copy(message = error.message ?: "The edit could not be saved.")
+                }
+            } finally {
+                mutableState.update { it.copy(busy = false) }
             }
         }
     }

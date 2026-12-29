@@ -4,10 +4,11 @@ A private, offline-first Android photo gallery backed by a user's Telegram chann
 official TDLib library. This branch contains the Phase 0 modular foundation, Phase 1 authentication
 and synchronization, the Phase 2 timeline/progressive-image pipeline, the Phase 3 photo viewer,
 the Phase 4 adaptive navigation shell, the Phase 5 library/backup feature set, Phase 6
-albums/library hardening, Phase 7 smart search/resumable indexing, and Phase 8 People/faces source.
+albums/library hardening, Phase 7 smart search/resumable indexing, Phase 8 People/faces source, and
+Phase 9 memory stories/non-destructive editing.
 Device acceptance remains pending; see [PHASE_1.md](PHASE_1.md), [PHASE_2.md](PHASE_2.md), [PHASE_3.md](PHASE_3.md),
-[PHASE_4.md](PHASE_4.md), [PHASE_5.md](PHASE_5.md), [PHASE_6.md](PHASE_6.md), and
-[PHASE_7.md](PHASE_7.md), and [PHASE_8.md](PHASE_8.md).
+[PHASE_4.md](PHASE_4.md), [PHASE_5.md](PHASE_5.md), [PHASE_6.md](PHASE_6.md),
+[PHASE_7.md](PHASE_7.md), [PHASE_8.md](PHASE_8.md), and [PHASE_9.md](PHASE_9.md).
 
 ## Modules
 

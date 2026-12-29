@@ -24,48 +24,46 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
 
+private const val PREVIEW_MAX_DIMENSION = 1_200
+
 /** Renders edits into a separate app-owned file; it never overwrites the source bitmap. */
 @Singleton
 class PhotoEditor @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
+    /**
+     * Renders an in-memory preview using the same transformation as [saveCopy]. No output file is
+     * created here. The caller owns and must recycle the returned bitmap when it is no longer used.
+     */
+    suspend fun renderPreview(item: MediaItem, edit: PhotoEdit): Bitmap = withContext(Dispatchers.IO) {
+        val sourcePath = item.localPath
+            ?: throw IllegalStateException("Download the original photo before editing it.")
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(sourcePath, bounds)
+        val source = BitmapFactory.decodeFile(
+            sourcePath,
+            BitmapFactory.Options().apply {
+                inSampleSize = previewSampleSize(bounds.outWidth, bounds.outHeight)
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            },
+        ) ?: throw IllegalStateException("The original photo could not be decoded.")
+        try {
+            renderEditedBitmap(source, edit)
+        } finally {
+            if (!source.isRecycled) source.recycle()
+        }
+    }
+
+    /** Saves a new JPEG and returns a new MediaItem; the source item and source file are untouched. */
     suspend fun saveCopy(item: MediaItem, edit: PhotoEdit): MediaItem = withContext(Dispatchers.IO) {
         val sourcePath = item.localPath
             ?: throw IllegalStateException("Download the original photo before editing it.")
         val source = BitmapFactory.decodeFile(sourcePath)
             ?: throw IllegalStateException("The original photo could not be decoded.")
+        var rendered: Bitmap? = null
         try {
-            val left = (source.width * edit.cropLeft).roundToInt().coerceIn(0, source.width - 1)
-            val top = (source.height * edit.cropTop).roundToInt().coerceIn(0, source.height - 1)
-            val right = (source.width * edit.cropRight).roundToInt()
-                .coerceIn(left + 1, source.width)
-            val bottom = (source.height * edit.cropBottom).roundToInt()
-                .coerceIn(top + 1, source.height)
-            var rendered = Bitmap.createBitmap(source, left, top, right - left, bottom - top)
-            if (edit.rotationDegrees % 360f != 0f) {
-                val rotated = Bitmap.createBitmap(
-                    rendered,
-                    0,
-                    0,
-                    rendered.width,
-                    rendered.height,
-                    Matrix().apply { postRotate(edit.rotationDegrees) },
-                    true,
-                )
-                if (rotated !== rendered) rendered.recycle()
-                rendered = rotated
-            }
-            val adjusted = Bitmap.createBitmap(
-                rendered.width,
-                rendered.height,
-                Bitmap.Config.ARGB_8888,
-            )
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(colorMatrix(edit))
-            }
-            Canvas(adjusted).drawBitmap(rendered, 0f, 0f, paint)
-            if (rendered !== source) rendered.recycle()
-            rendered = adjusted
+            val editedBitmap = renderEditedBitmap(source, edit)
+            rendered = editedBitmap
 
             val directory = File(context.filesDir, "edited-copies").apply { mkdirs() }
             val baseName = item.fileName.substringBeforeLast('.', item.fileName.ifBlank { "photo" })
@@ -75,15 +73,23 @@ class PhotoEditor @Inject constructor(
                 .ifEmpty { "photo" }
             val uniqueId = UUID.randomUUID()
             val output = File(directory, "${baseName}-edited-$uniqueId.jpg")
+            var createdOutput = false
             try {
+                if (output.absolutePath == sourcePath || output.exists()) {
+                    throw IllegalStateException("An edited copy cannot overwrite an existing file.")
+                }
+                createdOutput = output.createNewFile()
+                if (!createdOutput) {
+                    throw IllegalStateException("The edited copy file already exists.")
+                }
                 FileOutputStream(output).use { stream ->
-                    if (!rendered.compress(Bitmap.CompressFormat.JPEG, 96, stream)) {
+                    if (!editedBitmap.compress(Bitmap.CompressFormat.JPEG, 96, stream)) {
                         throw IllegalStateException("The edited photo could not be encoded.")
                     }
                 }
                 copyExif(sourcePath, output.absolutePath)
             } catch (error: Exception) {
-                output.delete()
+                if (createdOutput) output.delete()
                 throw error
             }
             val messageId = -((uniqueId.mostSignificantBits and Long.MAX_VALUE).let {
@@ -92,8 +98,8 @@ class PhotoEditor @Inject constructor(
             item.copy(
                 id = "local:$uniqueId",
                 messageId = messageId,
-                width = rendered.width,
-                height = rendered.height,
+                width = editedBitmap.width,
+                height = editedBitmap.height,
                 localPath = output.absolutePath,
                 remoteFileId = "",
                 tdlibFileId = 0,
@@ -126,8 +132,81 @@ class PhotoEditor @Inject constructor(
                 smartError = "",
             )
         } finally {
+            rendered?.let { bitmap ->
+                if (bitmap !== source && !bitmap.isRecycled) bitmap.recycle()
+            }
             if (!source.isRecycled) source.recycle()
         }
+    }
+
+    /** Applies all edits to a new bitmap. The source is only read and is owned by the caller. */
+    private fun renderEditedBitmap(source: Bitmap, edit: PhotoEdit): Bitmap {
+        val left = (source.width * edit.cropLeft).roundToInt().coerceIn(0, source.width - 1)
+        val top = (source.height * edit.cropTop).roundToInt().coerceIn(0, source.height - 1)
+        val right = (source.width * edit.cropRight).roundToInt()
+            .coerceIn(left + 1, source.width)
+        val bottom = (source.height * edit.cropBottom).roundToInt()
+            .coerceIn(top + 1, source.height)
+        var cropped: Bitmap? = null
+        var transformed: Bitmap? = null
+        var adjusted: Bitmap? = null
+        var completed = false
+        try {
+            val croppedBitmap = Bitmap.createBitmap(
+                source,
+                left,
+                top,
+                right - left,
+                bottom - top,
+            )
+            cropped = croppedBitmap
+            val transformedBitmap = if (edit.rotationDegrees % 360f != 0f) {
+                Bitmap.createBitmap(
+                    croppedBitmap,
+                    0,
+                    0,
+                    croppedBitmap.width,
+                    croppedBitmap.height,
+                    Matrix().apply { postRotate(edit.rotationDegrees) },
+                    true,
+                )
+            } else {
+                croppedBitmap
+            }
+            transformed = transformedBitmap
+            val result = Bitmap.createBitmap(
+                transformedBitmap.width,
+                transformedBitmap.height,
+                Bitmap.Config.ARGB_8888,
+            )
+            adjusted = result
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                colorFilter = ColorMatrixColorFilter(colorMatrix(edit))
+            }
+            Canvas(result).drawBitmap(transformedBitmap, 0f, 0f, paint)
+            completed = true
+            return result
+        } finally {
+            if (!completed) {
+                adjusted?.let { if (!it.isRecycled) it.recycle() }
+            }
+            transformed?.let { bitmap ->
+                if (bitmap !== cropped && bitmap !== source && !bitmap.isRecycled) bitmap.recycle()
+            }
+            cropped?.let { bitmap ->
+                if (bitmap !== source && !bitmap.isRecycled) bitmap.recycle()
+            }
+        }
+    }
+
+    private fun previewSampleSize(width: Int, height: Int): Int {
+        if (width <= 0 || height <= 0) return 1
+        val largestDimension = maxOf(width, height)
+        var sampleSize = 1
+        while (sampleSize <= 1_024 && largestDimension / sampleSize > PREVIEW_MAX_DIMENSION) {
+            sampleSize *= 2
+        }
+        return sampleSize
     }
 
     private fun colorMatrix(edit: PhotoEdit): ColorMatrix {
