@@ -54,7 +54,9 @@ TDLib verification checks the sent message/remote identity, upload completion, a
 
 ## Environment notes
 
-- Room is now v5. The 4→5 migration adds the stable backup marker and send-attempt flag; legacy nonterminal rows are conservatively marked for reconciliation.
+- Phase 5 used Room v5. The 4→5 migration adds the stable backup marker and send-attempt flag;
+  legacy nonterminal rows are conservatively marked for reconciliation. Phase 7 upgrades the
+  database to v6 for durable recent searches and resumable ML indexing; see [PHASE_7.md](PHASE_7.md).
 - Pause/resume is stored synchronously in the device-backup preferences so it survives process restart. Wi-Fi-only and charging-only constraints remain independently persisted.
 - Transient backup worker retries are capped at five attempts per scheduled run with exponential backoff. An exhausted row remains durable for manual retry or application-restart recovery; ordinary queue drainage is not capped.
 - Custom album titles/memberships are local app preferences; native Telegram album IDs are not overwritten.

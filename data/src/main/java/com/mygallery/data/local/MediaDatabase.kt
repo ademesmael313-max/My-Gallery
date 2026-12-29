@@ -5,8 +5,13 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 
 @Database(
-    entities = [MediaItemEntity::class, ChannelSyncStateEntity::class, BackupItemEntity::class],
-    version = 5,
+    entities = [
+        MediaItemEntity::class,
+        ChannelSyncStateEntity::class,
+        BackupItemEntity::class,
+        SearchHistoryEntity::class,
+    ],
+    version = 6,
     exportSchema = true,
 )
 @TypeConverters(MediaTypeConverters::class)

@@ -14,22 +14,27 @@ import com.mygallery.core.domain.DownloadState
 import com.mygallery.core.domain.GalleryAlbum
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.PhotoEdit
+import com.mygallery.core.domain.RecentSearch
+import com.mygallery.core.domain.SearchFilter
+import com.mygallery.core.domain.SearchRequest
+import com.mygallery.core.domain.SearchSuggestion
 import com.mygallery.core.domain.buildAlbums
 import com.mygallery.core.domain.dayDateRange
 import com.mygallery.core.domain.isTrashRecoveryAvailable
 import com.mygallery.core.domain.monthDateRange
 import com.mygallery.core.domain.monthlyMemoryItems
 import com.mygallery.core.domain.onThisDayItems
+import com.mygallery.core.domain.suggestedSearches as buildSuggestedSearches
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.VisibleMediaDownload
 import com.mygallery.data.repository.GalleryRepository
 import com.mygallery.feature.ui.detail.PhotoEditor
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,6 +60,10 @@ data class LibraryUiState(
     val searchQuery: String = "",
     val searchDate: String = "",
     val searchMonth: String = "",
+    val searchFilter: SearchFilter = SearchFilter.ALL,
+    val searchRequested: Boolean = false,
+    val recentSearches: List<RecentSearch> = emptyList(),
+    val suggestedSearches: List<SearchSuggestion> = emptyList(),
     val selectedIds: Set<String> = emptySet(),
     val busy: Boolean = false,
     val message: String? = null,
@@ -84,6 +93,7 @@ class LibraryViewModel @Inject constructor(
     @ApplicationContext private val context: android.content.Context,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(LibraryUiState())
+    private var searchJob: kotlinx.coroutines.Job? = null
     val uiState = mutableState.asStateFlow()
 
     init {
@@ -91,6 +101,9 @@ class LibraryViewModel @Inject constructor(
             repository.observeLibraryItems().collect { items ->
                 val now = System.currentTimeMillis()
                 val calendar = Calendar.getInstance()
+                val suggestions = withContext(Dispatchers.Default) {
+                    buildSuggestedSearches(items)
+                }
                 mutableState.update { state ->
                     state.copy(
                         items = items,
@@ -101,6 +114,7 @@ class LibraryViewModel @Inject constructor(
                             calendar.get(Calendar.YEAR),
                             calendar.get(Calendar.MONTH),
                         ),
+                        suggestedSearches = suggestions,
                     )
                 }
             }
@@ -110,6 +124,11 @@ class LibraryViewModel @Inject constructor(
                 mutableState.update { state ->
                     state.copy(albums = albumsFor(state.items, customAlbums))
                 }
+            }
+        }
+        viewModelScope.launch {
+            repository.observeRecentSearches().collect { recent ->
+                mutableState.update { it.copy(recentSearches = recent) }
             }
         }
         viewModelScope.launch {
@@ -305,28 +324,100 @@ class LibraryViewModel @Inject constructor(
         backupController.freeUpSpace(id)
     }
 
-    fun search(query: String, date: String, month: String) {
-        viewModelScope.launch {
+    fun search(
+        query: String,
+        date: String,
+        month: String,
+        filter: SearchFilter = SearchFilter.ALL,
+    ) {
+        search(SearchRequest(query, date, month, filter))
+    }
+
+    fun search(request: SearchRequest) {
+        val normalized = request.normalized()
+        searchJob?.cancel()
+        searchJob = null
+        val range = try {
+            searchDateRange(normalized)
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(
+                    searchRequested = false,
+                    searchQuery = normalized.query,
+                    searchDate = normalized.date,
+                    searchMonth = normalized.month,
+                    searchFilter = normalized.filter,
+                    searchResults = emptyList(),
+                    selectedIds = emptySet(),
+                    message = error.message ?: "Search could not be completed.",
+                )
+            }
+            return
+        }
+        mutableState.update { state ->
+            state.copy(
+                searchRequested = true,
+                searchQuery = normalized.query,
+                searchDate = normalized.date,
+                searchMonth = normalized.month,
+                searchFilter = normalized.filter,
+                searchResults = emptyList(),
+                selectedIds = emptySet(),
+                message = null,
+            )
+        }
+        searchJob = viewModelScope.launch {
+            if (normalized.query.isNotBlank() || normalized.date.isNotBlank() ||
+                normalized.month.isNotBlank() || normalized.filter != SearchFilter.ALL
+            ) {
+                try {
+                    repository.saveRecentSearch(normalized)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    // A history write must not make the offline search itself unavailable.
+                }
+            }
             try {
-                val range = when {
-                    month.isNotBlank() -> parseMonth(month)
-                    date.isNotBlank() -> parseDay(date)
-                    else -> DateRange(0L, 0L)
+                repository.searchMediaWithFilter(
+                    query = normalized.query,
+                    fromTime = range.fromTime,
+                    toTime = range.toTime,
+                    filter = normalized.filter,
+                ).collect { results ->
+                    mutableState.update { it.copy(searchResults = results) }
                 }
-                val results = repository.searchMedia(query, range.fromTime, range.toTime).first()
-                mutableState.update {
-                    it.copy(
-                        searchResults = results,
-                        searchQuery = query,
-                        searchDate = date,
-                        searchMonth = month,
-                        message = null,
-                    )
-                }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                mutableState.update { it.copy(message = error.message ?: "Search could not be completed.") }
+                mutableState.update {
+                    it.copy(message = error.message ?: "Search could not be completed.")
+                }
             }
         }
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        searchJob = null
+        mutableState.update { state ->
+            state.copy(
+                searchRequested = false,
+                searchResults = emptyList(),
+                searchQuery = "",
+                searchDate = "",
+                searchMonth = "",
+                searchFilter = SearchFilter.ALL,
+                selectedIds = emptySet(),
+                message = null,
+            )
+        }
+    }
+
+    private fun searchDateRange(request: SearchRequest): DateRange = when {
+        request.month.isNotBlank() -> parseMonth(request.month)
+        request.date.isNotBlank() -> parseDay(request.date)
+        else -> DateRange(0L, 0L)
     }
 
     private fun parseDay(value: String): DateRange {

@@ -59,6 +59,10 @@ data class MediaItemEntity(
     @ColumnInfo(name = "smart_text", defaultValue = "''") val smartText: String = "",
     @ColumnInfo(name = "smart_indexed_at", defaultValue = "0") val smartIndexedAt: Long = 0L,
     @ColumnInfo(name = "smart_status", defaultValue = "'PENDING'") val smartStatus: String = "PENDING",
+    @ColumnInfo(name = "smart_attempts", defaultValue = "0") val smartAttempts: Int = 0,
+    @ColumnInfo(name = "smart_next_attempt_at", defaultValue = "0")
+    val smartNextAttemptAt: Long = 0L,
+    @ColumnInfo(name = "smart_error", defaultValue = "''") val smartError: String = "",
 )
 
 fun MediaItemEntity.toMediaItem(): MediaItem = MediaItem(
@@ -97,6 +101,9 @@ fun MediaItemEntity.toMediaItem(): MediaItem = MediaItem(
     smartText = smartText,
     smartIndexedAt = smartIndexedAt,
     smartStatus = smartStatus,
+    smartAttempts = smartAttempts,
+    smartNextAttemptAt = smartNextAttemptAt,
+    smartError = smartError,
 )
 
 fun MediaItem.toEntity(): MediaItemEntity = MediaItemEntity(
@@ -135,6 +142,9 @@ fun MediaItem.toEntity(): MediaItemEntity = MediaItemEntity(
     smartText = smartText,
     smartIndexedAt = smartIndexedAt,
     smartStatus = smartStatus,
+    smartAttempts = smartAttempts,
+    smartNextAttemptAt = smartNextAttemptAt,
+    smartError = smartError,
 )
 
 /** Preserve each cached source independently when a fresh TDLib message is indexed. */
@@ -201,21 +211,40 @@ internal fun MediaItemEntity.withPreservedDownload(previous: MediaItemEntity?): 
         isLocked = previous.isLocked,
         trashedAt = previous.trashedAt,
         isLocalCopy = isLocalCopy || previous.isLocalCopy,
-        smartLabels = if (smartStatus == "PENDING" && !resetSmartIndex) {
-            previous.smartLabels
-        } else {
-            smartLabels
+        smartLabels = when {
+            resetSmartIndex -> ""
+            smartStatus == "PENDING" -> previous.smartLabels
+            else -> smartLabels
         },
-        smartText = if (smartStatus == "PENDING" && !resetSmartIndex) previous.smartText else smartText,
-        smartIndexedAt = if (smartStatus == "PENDING" && !resetSmartIndex) {
-            previous.smartIndexedAt
-        } else {
-            smartIndexedAt
+        smartText = when {
+            resetSmartIndex -> ""
+            smartStatus == "PENDING" -> previous.smartText
+            else -> smartText
         },
-        smartStatus = if (smartStatus == "PENDING" && !resetSmartIndex) {
-            previous.smartStatus
-        } else {
-            smartStatus
+        smartIndexedAt = when {
+            resetSmartIndex -> 0L
+            smartStatus == "PENDING" -> previous.smartIndexedAt
+            else -> smartIndexedAt
+        },
+        smartStatus = when {
+            resetSmartIndex -> "PENDING"
+            smartStatus == "PENDING" -> previous.smartStatus
+            else -> smartStatus
+        },
+        smartAttempts = when {
+            resetSmartIndex -> 0
+            smartStatus == "PENDING" -> previous.smartAttempts
+            else -> smartAttempts
+        },
+        smartNextAttemptAt = when {
+            resetSmartIndex -> 0L
+            smartStatus == "PENDING" -> previous.smartNextAttemptAt
+            else -> smartNextAttemptAt
+        },
+        smartError = when {
+            resetSmartIndex -> ""
+            smartStatus == "PENDING" -> previous.smartError
+            else -> smartError
         },
     )
 }

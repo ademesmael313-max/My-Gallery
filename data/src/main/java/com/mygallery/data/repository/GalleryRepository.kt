@@ -6,18 +6,26 @@ import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.map
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.RecentSearch
 import com.mygallery.core.domain.TRASH_RECOVERY_MILLIS
+import com.mygallery.core.domain.SearchFilter
+import com.mygallery.core.domain.SearchRequest
 import com.mygallery.core.domain.TimelineMetadata
 import com.mygallery.data.local.MediaDao
+import com.mygallery.data.local.SearchHistoryEntity
+import com.mygallery.data.local.toRecentSearch
 import com.mygallery.data.local.isAppOwnedEditedCopy
 import com.mygallery.data.local.toEntity
 import com.mygallery.data.local.toMediaItem
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+
+private const val RECENT_SEARCH_LIMIT = 8
 
 interface GalleryRepository {
     fun observeMediaItems(): Flow<PagingData<MediaItem>>
@@ -36,6 +44,19 @@ interface GalleryRepository {
     fun observeLockedItems(): Flow<List<MediaItem>>
     fun observeTrashedItems(): Flow<List<MediaItem>>
     fun searchMedia(query: String, fromTime: Long = 0L, toTime: Long = 0L): Flow<List<MediaItem>>
+
+    fun searchMediaWithFilter(
+        query: String,
+        fromTime: Long = 0L,
+        toTime: Long = 0L,
+        filter: SearchFilter = SearchFilter.ALL,
+    ): Flow<List<MediaItem>> = searchMedia(query, fromTime, toTime)
+
+    fun observeRecentSearches(): Flow<List<RecentSearch>> =
+        kotlinx.coroutines.flow.emptyFlow()
+
+    suspend fun saveRecentSearch(request: SearchRequest) {}
+    suspend fun clearRecentSearches() {}
 
     suspend fun itemsByIds(ids: List<String>): List<MediaItem>
     suspend fun setFavorite(id: String, favorite: Boolean)
@@ -103,6 +124,43 @@ class RoomGalleryRepository @Inject constructor(
             toTime = toTime,
         ).map { entities -> entities.map { it.toMediaItem() } }
     }
+
+    override fun searchMediaWithFilter(
+        query: String,
+        fromTime: Long,
+        toTime: Long,
+        filter: SearchFilter,
+    ): Flow<List<MediaItem>> {
+        val trimmed = query.trim()
+        return dao.searchMediaWithFilter(
+            query = trimmed,
+            pattern = if (trimmed.isEmpty()) "%%" else "%$trimmed%",
+            fromTime = fromTime,
+            toTime = toTime,
+            filter = filter.id,
+        ).map { entities -> entities.map { it.toMediaItem() } }
+    }
+
+    override fun observeRecentSearches(): Flow<List<RecentSearch>> =
+        dao.observeRecentSearches(RECENT_SEARCH_LIMIT).map { entities ->
+            entities.map { it.toRecentSearch() }
+        }
+
+    override suspend fun saveRecentSearch(request: SearchRequest) {
+        val normalized = request.normalized()
+        dao.saveRecentSearch(
+            SearchHistoryEntity(
+                query = normalized.query,
+                date = normalized.date,
+                month = normalized.month,
+                category = normalized.filter.id,
+                createdAt = System.currentTimeMillis(),
+            ),
+            RECENT_SEARCH_LIMIT,
+        )
+    }
+
+    override suspend fun clearRecentSearches() = dao.clearSearchHistory()
 
     override suspend fun itemsByIds(ids: List<String>): List<MediaItem> {
         val distinct = ids.distinct()

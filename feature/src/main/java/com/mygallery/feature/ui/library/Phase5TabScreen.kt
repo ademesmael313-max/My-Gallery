@@ -8,8 +8,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -49,7 +55,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,7 +86,9 @@ import com.mygallery.core.backup.BackupItem
 import com.mygallery.core.backup.BackupState
 import com.mygallery.core.domain.GalleryAlbum
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.SearchFilter
 import com.mygallery.core.domain.isTrashRecoveryAvailable
+import com.mygallery.feature.ui.detail.rememberAnimationsEnabled
 import com.mygallery.core.domain.trashExpiresAt
 import com.mygallery.feature.R
 import com.mygallery.feature.ui.components.MediaImage
@@ -155,13 +162,24 @@ private fun SearchContent(
     onOpen: (MediaItem, List<MediaItem>) -> Unit,
     downloadsEnabled: Boolean,
 ) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var date by rememberSaveable { mutableStateOf("") }
-    var month by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf(state.searchQuery) }
+    var date by rememberSaveable { mutableStateOf(state.searchDate) }
+    var month by rememberSaveable { mutableStateOf(state.searchMonth) }
+    var filterId by rememberSaveable { mutableStateOf(state.searchFilter.id) }
+    val selectedFilter = SearchFilter.fromId(filterId)
+    val animationsEnabled = rememberAnimationsEnabled()
+    LaunchedEffect(state.searchQuery, state.searchDate, state.searchMonth, state.searchFilter) {
+        query = state.searchQuery
+        date = state.searchDate
+        month = state.searchMonth
+        filterId = state.searchFilter.id
+    }
+
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text("Search your gallery", style = MaterialTheme.typography.headlineSmall)
+        Text("Smart search", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "Caption, file name, ML labels, OCR text, date, or month. Locked photos stay excluded.",
+            "Search captions, file names, on-device labels and OCR by date or month. " +
+                "Results stay available offline and locked photos remain excluded.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 8.dp),
@@ -169,7 +187,7 @@ private fun SearchContent(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            label = { Text("Caption or file name") },
+            label = { Text("Caption, file name, label or OCR text") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
@@ -190,10 +208,21 @@ private fun SearchContent(
                 singleLine = true,
             )
         }
-        Button(
-            onClick = { viewModel.search(query, date, month) },
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        ) { Text("Search") }
+        SearchFilterChips(
+            selected = selectedFilter,
+            onSelect = { filter ->
+                filterId = filter.id
+                viewModel.search(query, date, month, filter)
+            },
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        )
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = { viewModel.search(query, date, month, selectedFilter) },
+                modifier = Modifier.weight(1f),
+            ) { Text("Search on-device") }
+            TextButton(onClick = viewModel::clearSearch) { Text("Clear") }
+        }
         state.message?.let { Message(it) }
         if (state.selectedIds.isNotEmpty()) {
             LibrarySelectionActions(
@@ -202,15 +231,38 @@ private fun SearchContent(
                 modifier = Modifier.padding(vertical = 6.dp),
             )
         }
-        PhotoGrid(
-            items = state.visibleSearchResults,
+        AnimatedContent(
+            targetState = state.searchRequested,
             modifier = Modifier.fillMaxWidth().weight(1f),
-            selectedIds = state.selectedIds,
-            onOpen = { item -> onOpen(item, state.visibleSearchResults) },
-            onSelectionChanged = viewModel::toggleSelection,
-            onVisibleItemsChanged = viewModel::setVisibleItems,
-            downloadsEnabled = downloadsEnabled,
-        )
+            transitionSpec = {
+                val enterDuration = if (animationsEnabled) 350 else 0
+                val exitDuration = if (animationsEnabled) 250 else 0
+                (slideInVertically(animationSpec = tween(enterDuration)) { it / 4 } +
+                    fadeIn(animationSpec = tween(enterDuration))) togetherWith
+                    (slideOutVertically(animationSpec = tween(exitDuration)) { -it / 4 } +
+                        fadeOut(animationSpec = tween(exitDuration)))
+            },
+            label = "search-bar-to-results",
+        ) { requested ->
+            if (requested) {
+                PhotoGrid(
+                    items = state.visibleSearchResults,
+                    modifier = Modifier.fillMaxSize(),
+                    selectedIds = state.selectedIds,
+                    onOpen = { item -> onOpen(item, state.visibleSearchResults) },
+                    onSelectionChanged = viewModel::toggleSelection,
+                    onVisibleItemsChanged = viewModel::setVisibleItems,
+                    downloadsEnabled = downloadsEnabled,
+                )
+            } else {
+                RecentSearchPanel(
+                    recentSearches = state.recentSearches,
+                    suggestions = state.suggestedSearches,
+                    onSearch = { request -> viewModel.search(request) },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
     }
 }
 
