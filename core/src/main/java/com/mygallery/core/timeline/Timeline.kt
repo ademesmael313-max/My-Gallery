@@ -1,6 +1,5 @@
 package com.mygallery.core.timeline
 
-import com.mygallery.core.domain.DownloadState
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.MediaKind
 import com.mygallery.core.domain.TimelineMetadata
@@ -172,14 +171,35 @@ fun TimelineMetadata.toPlaceholderMedia(): MediaItem = MediaItem(
     takenAt = takenAt,
     width = 0,
     height = 0,
-    localPath = null,
-    remoteFileId = "",
-    tdlibFileId = 0,
+    localPath = localPath,
+    remoteFileId = remoteFileId,
+    tdlibFileId = tdlibFileId,
     mimeType = "",
     byteCount = 0L,
-    kind = MediaKind.PHOTO,
-    downloadState = DownloadState.NOT_DOWNLOADED,
+    kind = kind,
+    downloadState = downloadState,
+    minithumbnail = minithumbnail,
+    thumbnailPath = thumbnailPath,
+    thumbnailRemoteFileId = thumbnailRemoteFileId,
+    thumbnailFileId = thumbnailFileId,
+    thumbnailDownloadState = thumbnailDownloadState,
     isPlaceholder = true,
+)
+
+fun MediaItem.toTimelineMetadata(): TimelineMetadata = TimelineMetadata(
+    id = id,
+    messageId = messageId,
+    takenAt = takenAt,
+    localPath = localPath,
+    downloadState = downloadState,
+    remoteFileId = remoteFileId,
+    tdlibFileId = tdlibFileId,
+    thumbnailPath = thumbnailPath,
+    thumbnailRemoteFileId = thumbnailRemoteFileId,
+    thumbnailFileId = thumbnailFileId,
+    thumbnailDownloadState = thumbnailDownloadState,
+    minithumbnail = minithumbnail,
+    kind = kind,
 )
 
 fun localDate(timestamp: Long, zone: ZoneId): LocalDate =

@@ -549,6 +549,7 @@ private fun PhotoTile(
         MediaImage(
             item = item,
             modifier = Modifier.fillMaxSize().clickable(onClick = onOpen),
+            showCloudStatus = true,
         )
         if (selectionEnabled) {
             Checkbox(

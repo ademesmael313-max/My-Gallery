@@ -21,4 +21,13 @@ data object AlbumsRoute
 data object LibraryRoute
 
 @Serializable
+data object DiscoverRoute
+
+@Serializable
+data class MonthRoute(val yearMonth: String)
+
+@Serializable
+data object AmbientRoute
+
+@Serializable
 data object LoginRoute

@@ -121,6 +121,7 @@ internal fun MemoryStoryReel(
                         },
                     contentScale = ContentScale.Crop,
                     contentDescription = item.caption.ifBlank { "Memory photo" },
+                    showCloudStatus = true,
                 )
                 IconButton(
                     onClick = { playing = !playing },

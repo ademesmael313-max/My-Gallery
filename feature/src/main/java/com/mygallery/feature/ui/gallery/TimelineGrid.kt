@@ -62,6 +62,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.LazyPagingItems
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.MediaKind
 import com.mygallery.core.domain.TimelineMetadata
 import com.mygallery.core.timeline.TimelineEntry
 import com.mygallery.core.timeline.TimelineHeader
@@ -72,7 +73,9 @@ import com.mygallery.core.timeline.buildTimeline
 import com.mygallery.core.timeline.timelineModeForZoom
 import com.mygallery.core.timeline.timelineTileSizeDp
 import com.mygallery.core.timeline.toPlaceholderMedia
+import com.mygallery.core.timeline.toTimelineMetadata
 import com.mygallery.feature.R
+import com.mygallery.feature.ui.components.CloudStatusRing
 import com.mygallery.feature.ui.components.MediaImage
 import com.mygallery.feature.ui.detail.sharedBoundsMotionSpec
 import kotlinx.coroutines.Job
@@ -80,6 +83,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.YearMonth
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 import kotlin.math.sqrt
@@ -103,6 +109,8 @@ fun TimelineGrid(
     onVisibleItemsChanged: (List<MediaItem>) -> Unit,
     metadata: List<TimelineMetadata>,
     selection: GallerySelectionState,
+    cloudMetadata: Map<String, TimelineMetadata> = emptyMap(),
+    monthFilter: YearMonth? = null,
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -114,15 +122,23 @@ fun TimelineGrid(
     val zoom = ((zoomScale - 1f) / 2f).coerceIn(0f, 1f)
     val mode = timelineModeForZoom(zoom)
     val loadedItems = pagingItems.itemSnapshotList.items
-    val timelineMetadata = metadata.ifEmpty {
+    val sourceMetadata = metadata.ifEmpty {
         if (pagingItems.itemCount == loadedItems.size) {
-            loadedItems.map { TimelineMetadata(it.id, it.messageId, it.takenAt) }
+            loadedItems.map { it.toTimelineMetadata() }
         } else {
             emptyList()
         }
     }
+    val timelineMetadata = remember(sourceMetadata, monthFilter) {
+        monthFilter?.let { filter ->
+            sourceMetadata.filter { item ->
+                item.kind == MediaKind.PHOTO &&
+                    YearMonth.from(Instant.ofEpochMilli(item.takenAt).atZone(ZoneId.systemDefault())) == filter
+            }
+        } ?: sourceMetadata
+    }
     val loadedById = remember(loadedItems) { loadedItems.associateBy { it.id } }
-    // Grouping depends only on metadata. Image/path updates must not rebuild every lazy row.
+    // Grouping depends only on dates and stable IDs, not download/path updates. Image/path updates must not rebuild every lazy row.
     val timelineItems = remember(timelineMetadata) {
         timelineMetadata.map { it.toPlaceholderMedia() }
     }
@@ -132,8 +148,8 @@ fun TimelineGrid(
     val viewerSequence = remember(timeline.entries) {
         timeline.entries.mapNotNull { it.tile?.media?.id }.distinct()
     }
-    val pagingIndexes = remember(timelineMetadata) {
-        timelineMetadata.mapIndexed { index, item -> item.id to index }.toMap()
+    val pagingIndexes = remember(sourceMetadata) {
+        sourceMetadata.mapIndexed { index, item -> item.id to index }.toMap()
     }
 
     val selectionActive = selection.active
@@ -329,9 +345,11 @@ fun TimelineGrid(
                                     val focusedPlaceholder = focusedItem?.takeIf {
                                         it.id == tile.media.id
                                     }
+                                    val cloudPlaceholder = cloudMetadata[tile.media.id]?.toPlaceholderMedia()
                                     val item = focusedTileItem
                                         ?: pagedItem
                                         ?: loadedById[tile.media.id]
+                                        ?: cloudPlaceholder
                                         ?: focusedPlaceholder
                                         ?: tile.media
                                     val tileModifier = Modifier
@@ -349,6 +367,10 @@ fun TimelineGrid(
                                                 imageVector = Icons.Default.Photo,
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            CloudStatusRing(
+                                                item = item,
+                                                modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
                                             )
                                         }
                                     } else {
@@ -467,6 +489,7 @@ private fun TimelineTileContent(
             item = tile.media,
             modifier = Modifier.fillMaxSize(),
             contentDescription = stringResource(R.string.photo_thumbnail),
+            showCloudStatus = true,
         )
         if (tile.count > 1) {
             Surface(

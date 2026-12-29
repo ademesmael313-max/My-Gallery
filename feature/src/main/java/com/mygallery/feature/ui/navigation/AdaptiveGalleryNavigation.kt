@@ -90,11 +90,14 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.mygallery.feature.R
+import com.mygallery.feature.ui.discovery.AmbientFrameScreen
+import com.mygallery.feature.ui.discovery.DiscoverScreen
 import com.mygallery.feature.ui.gallery.GalleryScreen
 import com.mygallery.feature.ui.gallery.GallerySelectionState
 import com.mygallery.feature.ui.gallery.GalleryViewModel
 import com.mygallery.feature.ui.library.PeopleScreen
 import com.mygallery.feature.ui.library.Phase5TabScreen
+import java.time.YearMonth
 
 private val NavigationRailBreakpoint = 600.dp
 
@@ -109,6 +112,8 @@ fun AdaptiveGalleryNavigation(
     val navController = rememberNavController()
     val currentEntry by navController.currentBackStackEntryAsState()
     val selectedTab = GalleryTab.fromRoute(currentEntry?.destination?.route) ?: GalleryTab.PHOTOS
+    val immersiveAmbient = currentEntry?.destination?.route?.substringAfterLast('.') == "AmbientRoute"
+    val photosDestination = GalleryTab.fromRoute(currentEntry?.destination?.route) == GalleryTab.PHOTOS
     val selection = remember { GallerySelectionState() }
     val galleryViewModel: GalleryViewModel = hiltViewModel()
     val galleryUiState by galleryViewModel.uiState.collectAsStateWithLifecycle()
@@ -166,7 +171,7 @@ fun AdaptiveGalleryNavigation(
     LaunchedEffect(selection.active, selectedTab) {
         navigationBarVisible = true
     }
-    BackHandler(enabled = selection.active && selectedTab == GalleryTab.PHOTOS) {
+    BackHandler(enabled = selection.active && photosDestination) {
         selection.finish()
     }
 
@@ -188,8 +193,8 @@ fun AdaptiveGalleryNavigation(
             .nestedScroll(scrollConnection),
     ) {
         // A folded phone keeps the pill; an unfolded foldable or tablet gets the rail.
-        val useRail = maxWidth >= NavigationRailBreakpoint
-        val selectionToolbarVisible = selection.active && selectedTab == GalleryTab.PHOTOS
+        val useRail = maxWidth >= NavigationRailBreakpoint && !immersiveAmbient
+        val selectionToolbarVisible = selection.active && photosDestination
         Row(modifier = Modifier.fillMaxSize()) {
             if (useRail) {
                 GalleryNavigationRail(
@@ -203,7 +208,7 @@ fun AdaptiveGalleryNavigation(
                     .weight(1f)
                     .fillMaxHeight(),
                 bottomBar = {
-                    if (!useRail || selectionToolbarVisible) {
+                    if (!immersiveAmbient && (!useRail || selectionToolbarVisible)) {
                         // Keep the slot size stable while AnimatedVisibility moves the pill.
                         // Otherwise the list viewport grows and jumps on every downward scroll.
                         Box(
@@ -265,6 +270,39 @@ fun AdaptiveGalleryNavigation(
                                 sharedTransitionScope = sharedTransitionScope,
                                 viewModel = galleryViewModel,
                                 selection = selection,
+                                onDiscover = {
+                                    selection.finish()
+                                    navController.navigate(DiscoverRoute)
+                                },
+                            )
+                        }
+                        composable<DiscoverRoute> {
+                            DiscoverScreen(
+                                sharedTransitionScope = sharedTransitionScope,
+                                viewModel = galleryViewModel,
+                                onDiveIntoMonth = { month ->
+                                    navController.navigate(MonthRoute(month.toString()))
+                                },
+                                onOpenAmbient = { navController.navigate(AmbientRoute) },
+                            )
+                        }
+                        composable<MonthRoute> { backStackEntry ->
+                            val month = runCatching {
+                                YearMonth.parse(backStackEntry.arguments?.getString("yearMonth").orEmpty())
+                            }.getOrNull()
+                            GalleryScreen(
+                                sharedTransitionScope = sharedTransitionScope,
+                                viewModel = galleryViewModel,
+                                selection = selection,
+                                initialMonth = month,
+                                onExitMonth = { navController.popBackStack() },
+                            )
+                        }
+                        composable<AmbientRoute> {
+                            AmbientFrameScreen(
+                                sharedTransitionScope = sharedTransitionScope,
+                                viewModel = galleryViewModel,
+                                onDismiss = { navController.popBackStack() },
                             )
                         }
                         composable<SearchRoute> {

@@ -8,6 +8,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -37,6 +38,7 @@ fun MediaImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     contentDescription: String? = null,
+    showCloudStatus: Boolean = false,
 ) {
     val fullPath = item.localPath
     val thumbnailPath = item.thumbnailPath ?: fullPath
@@ -91,6 +93,13 @@ fun MediaImage(
                 modifier = Modifier.fillMaxSize(),
                 onError = { fullFailed = true },
                 onSuccess = { fullFailed = false },
+            )
+        }
+
+        if (showCloudStatus) {
+            CloudStatusRing(
+                item = item,
+                modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
             )
         }
 
