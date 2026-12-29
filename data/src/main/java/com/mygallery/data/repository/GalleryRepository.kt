@@ -7,6 +7,7 @@ import androidx.paging.PagingData
 import androidx.paging.map
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.RecentSearch
+import com.mygallery.core.domain.requireFutureCapsuleDate
 import com.mygallery.core.domain.TRASH_RECOVERY_MILLIS
 import com.mygallery.core.domain.SearchFilter
 import com.mygallery.core.domain.SearchRequest
@@ -16,6 +17,7 @@ import com.mygallery.data.local.PeopleDao
 import com.mygallery.data.local.SearchHistoryEntity
 import com.mygallery.data.local.toRecentSearch
 import com.mygallery.data.local.isAppOwnedEditedCopy
+import com.mygallery.data.local.isAppOwnedPortableRestore
 import com.mygallery.data.local.toEntity
 import com.mygallery.data.local.toMediaItem
 import com.mygallery.data.local.toTimelineMetadata
@@ -53,6 +55,7 @@ interface GalleryRepository {
         observeMediaItem(id)
 
     fun observeLibraryItems(): Flow<List<MediaItem>>
+    fun observeCapsuleItems(): Flow<List<MediaItem>>
     fun observeFavoriteItems(): Flow<List<MediaItem>>
     fun observeLockedItems(): Flow<List<MediaItem>>
     fun observeTrashedItems(): Flow<List<MediaItem>>
@@ -81,8 +84,13 @@ interface GalleryRepository {
     suspend fun clearRecentSearches() {}
 
     suspend fun itemsByIds(ids: List<String>): List<MediaItem>
+    suspend fun itemsForPortableExport(): List<MediaItem>
+    suspend fun itemsForStorage(): List<MediaItem>
+    suspend fun importPortableItems(items: List<MediaItem>)
     suspend fun setFavorite(id: String, favorite: Boolean)
     suspend fun setLocked(id: String, locked: Boolean)
+    suspend fun setCapsuleUntil(id: String, capsuleUntil: Long)
+    suspend fun clearCacheFile(path: String)
     suspend fun moveToTrash(id: String, trashedAt: Long = System.currentTimeMillis())
     suspend fun restoreFromTrash(id: String)
     suspend fun saveLocalCopy(item: MediaItem)
@@ -94,7 +102,12 @@ class RoomGalleryRepository @Inject constructor(
     private val dao: MediaDao,
     private val peopleDao: PeopleDao,
     @ApplicationContext private val context: Context,
+    capsuleVisibilityRefresher: CapsuleVisibilityRefresher,
 ) : GalleryRepository {
+    init {
+        capsuleVisibilityRefresher.start()
+    }
+
     override fun observeMediaItems(): Flow<PagingData<MediaItem>> =
         Pager(
             config = PagingConfig(
@@ -134,6 +147,9 @@ class RoomGalleryRepository @Inject constructor(
 
     override fun observeLibraryItems(): Flow<List<MediaItem>> =
         dao.observeLibraryItems().map { entities -> entities.map { it.toMediaItem() } }
+
+    override fun observeCapsuleItems(): Flow<List<MediaItem>> =
+        dao.observeCapsuleItems().map { entities -> entities.map { it.toMediaItem() } }
 
     override fun observeFavoriteItems(): Flow<List<MediaItem>> =
         dao.observeFavoriteItems().map { entities -> entities.map { it.toMediaItem() } }
@@ -238,9 +254,31 @@ class RoomGalleryRepository @Inject constructor(
         return dao.itemsByIds(distinct).map { it.toMediaItem() }
     }
 
+    override suspend fun itemsForPortableExport(): List<MediaItem> =
+        dao.itemsForPortableExport().map { it.toMediaItem() }
+
+    override suspend fun itemsForStorage(): List<MediaItem> =
+        dao.itemsForStorage().map { it.toMediaItem() }
+
+    override suspend fun importPortableItems(items: List<MediaItem>) {
+        dao.importPortableItems(items.map { it.toEntity() })
+    }
+
     override suspend fun setFavorite(id: String, favorite: Boolean) = dao.setFavorite(id, favorite)
 
     override suspend fun setLocked(id: String, locked: Boolean) = dao.setLocked(id, locked)
+
+    override suspend fun setCapsuleUntil(id: String, capsuleUntil: Long) {
+        if (capsuleUntil > 0L) requireFutureCapsuleDate(capsuleUntil, System.currentTimeMillis())
+        require(capsuleUntil >= 0L) { "Capsule date cannot be negative." }
+        if (dao.setCapsuleUntil(id, capsuleUntil) == 0) {
+            throw IllegalStateException("The photo is unavailable or already trashed.")
+        }
+    }
+
+    override suspend fun clearCacheFile(path: String) {
+        dao.clearCachePaths(path)
+    }
 
     override suspend fun moveToTrash(id: String, trashedAt: Long) {
         // Do not restart the recovery clock when an already-trashed row is touched again.
@@ -257,12 +295,12 @@ class RoomGalleryRepository @Inject constructor(
     override suspend fun saveLocalCopy(item: MediaItem) = dao.insertLocalItem(item.toEntity())
 
     override suspend fun deletePermanently(item: MediaItem) {
-        // Never delete a TDLib cache file as a side effect of a database row deletion. Editor
-        // copies are app-owned and can be removed safely after their channel copy is irrelevant.
+        // Never delete a TDLib cache file as a side effect of a database row deletion. Only
+        // app-owned editor copies and verified portable-restore files are safe deletion targets.
         if (item.isLocalCopy) {
             item.localPath?.let { path ->
-                if (!isAppOwnedEditedCopy(context, path)) {
-                    throw IllegalStateException("The local path is not an app-owned edited copy.")
+                if (!isAppOwnedEditedCopy(context, path) && !isAppOwnedPortableRestore(context, path)) {
+                    throw IllegalStateException("The local path is not an app-owned local copy.")
                 }
                 val file = File(path)
                 if (file.exists() && !file.delete()) {

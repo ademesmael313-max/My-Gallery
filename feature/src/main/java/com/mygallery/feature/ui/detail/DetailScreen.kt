@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.isTimeCapsuleHidden
 import com.mygallery.core.viewer.clamp01
 import com.mygallery.core.viewer.viewerWindow
 import com.mygallery.feature.R
@@ -108,7 +109,10 @@ fun DetailScreen(
         }
         val stateMatchesCurrent = state.item?.id == mediaId || state.items.any { it.id == mediaId }
         val candidates = (state.items + listOfNotNull(state.item))
-            .filter { (includeLocked || !it.isLocked) && it.trashedAt == 0L }
+            .filter {
+                (includeLocked || !it.isLocked) && it.trashedAt == 0L &&
+                    !isTimeCapsuleHidden(it.capsuleUntil)
+            }
         val visibleItems = if (stateMatchesCurrent) {
             candidates
                 .filter { visibleIds == null || it.id in visibleIds }
@@ -116,6 +120,7 @@ fun DetailScreen(
         } else {
             initialItem?.takeIf {
                 it.id == mediaId && (includeLocked || !it.isLocked) && it.trashedAt == 0L &&
+                    !isTimeCapsuleHidden(it.capsuleUntil) &&
                     (visibleIds == null || it.id in visibleIds)
             }?.let { listOf(it) }.orEmpty()
         }
@@ -123,33 +128,28 @@ fun DetailScreen(
     }
     val seededItem = state.item?.takeIf {
         it.id == mediaId && !it.isPlaceholder && (includeLocked || !it.isLocked) &&
-            it.trashedAt == 0L
+            it.trashedAt == 0L && !isTimeCapsuleHidden(it.capsuleUntil)
     } ?: state.items.firstOrNull {
         it.id == mediaId && !it.isPlaceholder && (includeLocked || !it.isLocked) &&
-            it.trashedAt == 0L
+            it.trashedAt == 0L && !isTimeCapsuleHidden(it.capsuleUntil)
     } ?: initialItem?.takeIf {
-        it.id == mediaId && (includeLocked || !it.isLocked) && it.trashedAt == 0L
+        it.id == mediaId && (includeLocked || !it.isLocked) && it.trashedAt == 0L &&
+            !isTimeCapsuleHidden(it.capsuleUntil)
     } ?: state.item?.takeIf {
-        it.id == mediaId && (includeLocked || !it.isLocked) && it.trashedAt == 0L
+        it.id == mediaId && (includeLocked || !it.isLocked) && it.trashedAt == 0L &&
+            !isTimeCapsuleHidden(it.capsuleUntil)
     } ?: state.items.firstOrNull {
-        it.id == mediaId && (includeLocked || !it.isLocked) && it.trashedAt == 0L
+        it.id == mediaId && (includeLocked || !it.isLocked) && it.trashedAt == 0L &&
+            !isTimeCapsuleHidden(it.capsuleUntil)
     }
     val hasSequence = viewerSequence.contains(mediaId)
     val sequenceWindow = if (hasSequence) viewerWindow(viewerSequence, mediaId) else null
-    val sequenceIndex = if (hasSequence) viewerSequence.indexOf(mediaId) else -1
-    val navigationPreviousId = if (hasSequence && sequenceIndex > 0) {
-        viewerSequence[sequenceIndex - 1]
-    } else {
-        state.previousId
-    }
-    val navigationNextId = if (hasSequence && sequenceIndex >= 0 && sequenceIndex < viewerSequence.lastIndex) {
-        viewerSequence[sequenceIndex + 1]
-    } else {
-        state.nextId
-    }
+    val navigationPreviousId = state.previousId
+    val navigationNextId = state.nextId
     val viewerItems = state.items
         .filter {
             (includeLocked || !it.isLocked) && it.trashedAt == 0L &&
+                !isTimeCapsuleHidden(it.capsuleUntil) &&
                 (sequenceWindow == null || it.id in sequenceWindow)
         }
         .toMutableList()

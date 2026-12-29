@@ -5,13 +5,13 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.media.MediaScannerConnection
-import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.MediaKind
+import com.mygallery.core.domain.isTimeCapsuleHidden
 import com.mygallery.core.tdlib.TdlibController
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -26,6 +26,9 @@ class MediaFileActions @Inject constructor(
     private val tdlibController: TdlibController,
 ) {
     suspend fun prepare(item: MediaItem): File? {
+        if (isTimeCapsuleHidden(item.capsuleUntil)) {
+            throw SecurityException("This photo is hidden in a time capsule.")
+        }
         item.localPath?.let { path ->
             val file = File(path)
             if (isCompleteFile(file, item.byteCount)) return file
@@ -36,7 +39,8 @@ class MediaFileActions @Inject constructor(
     }
 
     private fun isCompleteFile(file: File, expectedSize: Long): Boolean =
-        file.isFile && file.length() > 0L && (expectedSize <= 0L || file.length() == expectedSize)
+        file.isFile && file.length() > 0L &&
+            (expectedSize == 0L || file.length() == expectedSize)
 
     suspend fun share(items: List<MediaItem>, activity: Activity) {
         require(items.isNotEmpty() && items.all { it.kind == MediaKind.PHOTO }) {

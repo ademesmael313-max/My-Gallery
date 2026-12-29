@@ -271,6 +271,14 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
 }
 
 /** Adds opt-in, encrypted on-device face groups without changing the Phase 7 smart index. */
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL(
+            "ALTER TABLE `media_items` ADD COLUMN `capsule_until` INTEGER NOT NULL DEFAULT 0",
+        )
+    }
+}
+
 val MIGRATION_6_7 = object : Migration(6, 7) {
     override fun migrate(database: SupportSQLiteDatabase) {
         database.execSQL(

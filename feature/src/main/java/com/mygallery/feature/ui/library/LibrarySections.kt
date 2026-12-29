@@ -45,6 +45,7 @@ import androidx.fragment.app.FragmentActivity
 import com.mygallery.core.backup.BackupItem
 import com.mygallery.core.backup.BackupState
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.isTimeCapsuleHidden
 import com.mygallery.core.domain.isTrashRecoveryAvailable
 import com.mygallery.core.domain.trashExpiresAt
 import java.text.DateFormat
@@ -80,7 +81,11 @@ internal fun LibraryContent(
                 )
             }
         }
+        item { CleanerEntry(state, viewModel) }
         item { BackupSection(state, viewModel, { folderPicker.launch(null) }) }
+        item { PortableSection(state, viewModel) }
+        item { StorageSection(state, viewModel) }
+        item { CapsuleSection(state, viewModel) }
         item { SectionTitle("All photos") }
         if (state.items.isEmpty()) {
             item { EmptyText("No visible photos yet.") }
@@ -321,6 +326,7 @@ private fun LockedSection(
             BiometricPrompt(it, ContextCompat.getMainExecutor(context), callback)
         }
     }
+    val visibleLockedItems = state.lockedItems.filter { !isTimeCapsuleHidden(it.capsuleUntil) }
     val promptInfo = remember {
         BiometricPrompt.PromptInfo.Builder()
             .setTitle("Unlock locked folder")
@@ -352,10 +358,10 @@ private fun LockedSection(
         }
     } else {
         TextButton(onClick = viewModel::lockFolder) { Text("Lock folder again") }
-        if (state.lockedItems.isEmpty()) {
+        if (visibleLockedItems.isEmpty()) {
             EmptyText("No locked photos.")
         } else {
-            val activeLockedItems = state.lockedItems.filter { it.trashedAt == 0L }
+            val activeLockedItems = visibleLockedItems.filter { it.trashedAt == 0L }
             if (activeLockedItems.isNotEmpty()) {
                 PhotoStrip(
                     activeLockedItems,
@@ -366,7 +372,7 @@ private fun LockedSection(
                     downloadsEnabled = downloadsEnabled,
                 )
             }
-            state.lockedItems.forEach { item ->
+            visibleLockedItems.forEach { item ->
                 Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(

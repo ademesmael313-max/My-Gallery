@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.TimelineMetadata
+import com.mygallery.core.domain.isTimeCapsuleHidden
 import com.mygallery.core.network.NetworkMonitor
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.VisibleMediaDownload
@@ -36,13 +37,19 @@ data class DetailUiState(
     val isOnline: Boolean = true,
 )
 
+private data class ItemAccessIds(
+    val locked: Set<String>,
+    val capsules: Set<String>,
+    val trashed: Set<String>,
+)
+
 private data class DetailRequest(
     val id: String?,
     val metadata: List<TimelineMetadata>,
     val sequence: List<String>,
     val includeLocked: Boolean,
-    /** Null until Room has supplied the locked-ID snapshot; never treat that as unlocked. */
-    val lockedIds: Set<String>?,
+    /** Null until Room has supplied the complete access snapshot. */
+    val accessIds: ItemAccessIds?,
 )
 
 @HiltViewModel
@@ -63,39 +70,57 @@ class DetailViewModel @Inject constructor(
             initialValue = emptyList(),
         )
 
-    private val lockedItemIds: StateFlow<Set<String>?> = repository.observeLockedItems()
-        .map { items -> items.map { it.id }.toSet() }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = null,
+    private val itemAccessIds: StateFlow<ItemAccessIds?> = combine(
+        repository.observeLockedItems(),
+        repository.observeCapsuleItems(),
+        repository.observeTrashedItems(),
+    ) { lockedItems, capsuleItems, trashedItems ->
+        ItemAccessIds(
+            locked = lockedItems.map { it.id }.toSet(),
+            capsules = capsuleItems.filter { isTimeCapsuleHidden(it.capsuleUntil) }
+                .map { it.id }.toSet(),
+            trashed = (trashedItems + lockedItems.filter { it.trashedAt > 0L })
+                .map { it.id }.toSet(),
         )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = null,
+    )
 
     val uiState = combine(
         selectedMediaId,
         timelineMetadata,
         sequenceOverride,
         includeLocked,
-        lockedItemIds,
-    ) { id, metadata, sequence, allowed, lockedIds ->
-        DetailRequest(id, metadata, sequence, allowed, lockedIds)
+        itemAccessIds,
+    ) { id, metadata, sequence, allowed, accessIds ->
+        DetailRequest(id, metadata, sequence, allowed, accessIds)
     }.flatMapLatest { request ->
         val id = request.id
-        val lockedIds = request.lockedIds
+        val accessIds = request.accessIds
         if (id == null) {
             flowOf(DetailUiState())
-        } else if (lockedIds == null) {
-            // An empty initial set must not be interpreted as proof that no item is locked.
+        } else if (accessIds == null) {
+            // An empty initial set must not be interpreted as proof that no item is hidden.
             flowOf(DetailUiState(isLoading = true))
-        } else if (id in lockedIds && !request.includeLocked) {
-            // Do not turn a locked entity into a placeholder or keep its previous viewer state.
+        } else if (id in accessIds.capsules || id in accessIds.trashed ||
+            id in accessIds.locked && !request.includeLocked
+        ) {
+            // Do not turn a hidden entity into a placeholder or keep its previous viewer state.
             flowOf(DetailUiState(isLoading = false))
         } else {
             val ids = request.sequence
                 .ifEmpty { request.metadata.map { it.id } }
-                .filter { request.includeLocked || it !in lockedIds }
+                .filter {
+                    it !in accessIds.capsules && it !in accessIds.trashed &&
+                        (request.includeLocked || it !in accessIds.locked)
+                }
                 .distinct()
             val currentIndex = ids.indexOf(id)
+            if (currentIndex < 0 && request.sequence.isNotEmpty()) {
+                return@flatMapLatest flowOf(DetailUiState(isLoading = false))
+            }
             val windowIds = viewerWindow(ids, id)
             val previousId = if (currentIndex > 0) ids[currentIndex - 1] else null
             val nextId = if (currentIndex >= 0 && currentIndex < ids.lastIndex) {
@@ -153,7 +178,8 @@ class DetailViewModel @Inject constructor(
     fun setVisibleItems(items: List<MediaItem>) {
         tdlibController.setVisibleItems(
             items.filter {
-                !it.isPlaceholder && it.trashedAt == 0L && (includeLocked.value || !it.isLocked)
+                !it.isPlaceholder && it.trashedAt == 0L && !isTimeCapsuleHidden(it.capsuleUntil) &&
+                    (includeLocked.value || !it.isLocked)
             }.distinctBy { it.id }.map { item ->
                 VisibleMediaDownload(
                     mediaId = item.id,

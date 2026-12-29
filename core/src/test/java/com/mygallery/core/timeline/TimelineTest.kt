@@ -69,7 +69,10 @@ class TimelineTest {
     @Test
     fun `scrubber targets tiles rather than headers`() {
         val data = buildTimeline(
-            List(20) { index -> photo("p$index", index.toLong() * day, index.toLong()) },
+            List(20) { index ->
+                val messageId = (index + 1).toLong()
+                photo("p$index", messageId * day, messageId)
+            },
             TimelineMode.DAY,
             zone,
         )
@@ -77,6 +80,7 @@ class TimelineTest {
         val target = data.scrubTarget(1f)
 
         assertEquals(data.tileEntryIndices.last(), target?.entryIndex)
+        assertEquals(data.entries[data.tileEntryIndices.last()].tile?.date, target?.date)
         assertTrue(target != null && target.date > 0)
         assertNull(buildTimeline(emptyList(), TimelineMode.DAY, zone).scrubTarget(0.5f))
         assertNull(data.scrubTarget(Float.NaN))

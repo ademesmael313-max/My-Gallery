@@ -78,6 +78,7 @@ import com.mygallery.core.backup.BackupState
 import com.mygallery.core.domain.GalleryAlbum
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.SearchFilter
+import com.mygallery.core.domain.isTimeCapsuleHidden
 import com.mygallery.core.domain.isTrashRecoveryAvailable
 import com.mygallery.feature.ui.detail.rememberAnimationsEnabled
 import com.mygallery.core.domain.trashExpiresAt
@@ -102,21 +103,36 @@ fun Phase5TabScreen(
     var storyVisible by remember { mutableStateOf(false) }
 
     fun open(item: MediaItem, sequence: List<MediaItem>) {
+        if (item.trashedAt != 0L || isTimeCapsuleHidden(item.capsuleUntil) ||
+            item.isLocked && !state.unlocked
+        ) return
         viewerInitial = item
         viewerSequence = sequence.ifEmpty { listOf(item) }.map { it.id }
         viewerId = item.id
     }
 
     fun openStory(items: List<MediaItem>, index: Int) {
-        if (items.isEmpty()) return
-        storyItems = items
-        storyIndex = index.coerceIn(0, items.lastIndex)
+        val visible = items.filter {
+            it.trashedAt == 0L && !isTimeCapsuleHidden(it.capsuleUntil) &&
+                (state.unlocked || !it.isLocked)
+        }
+        if (visible.isEmpty()) return
+        val requestedId = items.getOrNull(index)?.id
+        storyItems = visible
+        storyIndex = requestedId?.let { id ->
+            visible.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+        } ?: 0
         storyVisible = true
     }
 
     val lockedViewerId = viewerId?.takeIf { id -> state.lockedItems.any { it.id == id } }
+    val capsuleIds = (state.capsuleItems + state.lockedItems)
+        .filter { isTimeCapsuleHidden(it.capsuleUntil) }.map { it.id }.toSet()
+    val trashedIds = (state.trashedItems + state.lockedItems.filter { it.trashedAt > 0L })
+        .map { it.id }.toSet()
     val accessibleSequence = viewerSequence.filter { id ->
-        state.unlocked || state.lockedItems.none { it.id == id }
+        id !in capsuleIds && id !in trashedIds &&
+            (state.unlocked || state.lockedItems.none { it.id == id })
     }
     val resolvedStoryItems = remember(
         state.items,
@@ -125,10 +141,11 @@ fun Phase5TabScreen(
         state.favorites,
         state.lockedItems,
         state.trashedItems,
+        state.capsuleItems,
         storyItems,
     ) {
         val currentById = (state.items + state.onThisDay + state.memories + state.favorites +
-            state.lockedItems + state.trashedItems).associateBy { it.id }
+            state.lockedItems + state.trashedItems + state.capsuleItems).associateBy { it.id }
         storyItems.map { currentById[it.id] ?: it }
     }
     LaunchedEffect(lockedViewerId, state.unlocked) {
@@ -138,12 +155,28 @@ fun Phase5TabScreen(
             viewerSequence = emptyList()
         }
     }
-    LaunchedEffect(storyVisible, resolvedStoryItems, state.lockedItems, state.trashedItems, state.unlocked) {
+    LaunchedEffect(viewerId, capsuleIds, trashedIds) {
+        val currentViewerId = viewerId
+        if (currentViewerId != null && (currentViewerId in capsuleIds || currentViewerId in trashedIds)) {
+            viewerId = null
+            viewerInitial = null
+            viewerSequence = emptyList()
+        }
+    }
+    LaunchedEffect(
+        storyVisible,
+        resolvedStoryItems,
+        state.lockedItems,
+        state.trashedItems,
+        state.capsuleItems,
+        state.unlocked,
+    ) {
         if (storyVisible) {
-            val hiddenIds = state.trashedItems.map { it.id }.toSet() +
+            val hiddenIds = trashedIds + capsuleIds +
                 if (state.unlocked) emptySet<String>() else state.lockedItems.map { it.id }.toSet()
             val hidden = resolvedStoryItems.any { item ->
-                item.id in hiddenIds || item.trashedAt != 0L || item.isLocked && !state.unlocked
+                item.id in hiddenIds || item.trashedAt != 0L ||
+                    isTimeCapsuleHidden(item.capsuleUntil) || item.isLocked && !state.unlocked
             }
             if (hidden) {
                 storyVisible = false
@@ -154,23 +187,27 @@ fun Phase5TabScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         val contentDownloadsEnabled = viewerId == null && !storyVisible
-        when (tab) {
-            GalleryTab.SEARCH -> SearchContent(state, viewModel, ::open, contentDownloadsEnabled)
-            GalleryTab.PEOPLE -> PeopleScreen(sharedTransitionScope = sharedTransitionScope)
-            GalleryTab.ALBUMS -> AlbumsContent(
-                state,
-                viewModel,
-                ::open,
-                ::openStory,
-                contentDownloadsEnabled,
-            )
-            GalleryTab.LIBRARY -> LibraryContent(
-                state,
-                viewModel,
-                ::open,
-                downloadsEnabled = contentDownloadsEnabled,
-            )
-            GalleryTab.PHOTOS -> Unit
+        if (state.cleanerActive) {
+            CleanerReviewScreen(state, viewModel)
+        } else {
+            when (tab) {
+                GalleryTab.SEARCH -> SearchContent(state, viewModel, ::open, contentDownloadsEnabled)
+                GalleryTab.PEOPLE -> PeopleScreen(sharedTransitionScope = sharedTransitionScope)
+                GalleryTab.ALBUMS -> AlbumsContent(
+                    state,
+                    viewModel,
+                    ::open,
+                    ::openStory,
+                    contentDownloadsEnabled,
+                )
+                GalleryTab.LIBRARY -> LibraryContent(
+                    state,
+                    viewModel,
+                    ::open,
+                    downloadsEnabled = contentDownloadsEnabled,
+                )
+                GalleryTab.PHOTOS -> Unit
+            }
         }
         val id = viewerId
         if (id != null && (lockedViewerId == null || state.unlocked)) {

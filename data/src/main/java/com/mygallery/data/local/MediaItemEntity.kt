@@ -63,6 +63,7 @@ data class MediaItemEntity(
     @ColumnInfo(name = "smart_next_attempt_at", defaultValue = "0")
     val smartNextAttemptAt: Long = 0L,
     @ColumnInfo(name = "smart_error", defaultValue = "''") val smartError: String = "",
+    @ColumnInfo(name = "capsule_until", defaultValue = "0") val capsuleUntil: Long = 0L,
 )
 
 fun MediaItemEntity.toMediaItem(): MediaItem = MediaItem(
@@ -104,6 +105,21 @@ fun MediaItemEntity.toMediaItem(): MediaItem = MediaItem(
     smartAttempts = smartAttempts,
     smartNextAttemptAt = smartNextAttemptAt,
     smartError = smartError,
+    capsuleUntil = capsuleUntil,
+)
+
+/** Compares portable-owned state while allowing smart-index bookkeeping to advance locally. */
+internal fun MediaItemEntity.isSamePortableRestore(other: MediaItemEntity): Boolean =
+    withoutSmartIndexState() == other.withoutSmartIndexState()
+
+private fun MediaItemEntity.withoutSmartIndexState(): MediaItemEntity = copy(
+    smartLabels = "",
+    smartText = "",
+    smartIndexedAt = 0L,
+    smartStatus = "",
+    smartAttempts = 0,
+    smartNextAttemptAt = 0L,
+    smartError = "",
 )
 
 fun MediaItem.toEntity(): MediaItemEntity = MediaItemEntity(
@@ -145,6 +161,7 @@ fun MediaItem.toEntity(): MediaItemEntity = MediaItemEntity(
     smartAttempts = smartAttempts,
     smartNextAttemptAt = smartNextAttemptAt,
     smartError = smartError,
+    capsuleUntil = capsuleUntil,
 )
 
 /** Preserve each cached source independently when a fresh TDLib message is indexed. */
@@ -210,6 +227,7 @@ internal fun MediaItemEntity.withPreservedDownload(previous: MediaItemEntity?): 
         isFavorite = previous.isFavorite,
         isLocked = previous.isLocked,
         trashedAt = previous.trashedAt,
+        capsuleUntil = previous.capsuleUntil,
         isLocalCopy = isLocalCopy || previous.isLocalCopy,
         smartLabels = when {
             resetSmartIndex -> ""

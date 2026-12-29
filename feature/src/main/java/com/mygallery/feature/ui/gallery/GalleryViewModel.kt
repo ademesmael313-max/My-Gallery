@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.MediaKind
+import com.mygallery.core.domain.isTimeCapsuleHidden
 import com.mygallery.core.network.NetworkMonitor
 import com.mygallery.core.tdlib.ChannelSyncState
 import com.mygallery.core.tdlib.TdlibController
@@ -83,7 +84,7 @@ class GalleryViewModel @Inject constructor(
 
     fun setVisibleItems(items: List<MediaItem>) {
         tdlibController.setVisibleItems(
-            items.filter { !it.isLocked && it.trashedAt == 0L }
+            items.filter { !it.isLocked && it.trashedAt == 0L && !isTimeCapsuleHidden(it.capsuleUntil) }
                 .distinctBy { it.id }.map { item ->
                 VisibleMediaDownload(
                     mediaId = item.id,
@@ -108,7 +109,8 @@ class GalleryViewModel @Inject constructor(
     private suspend fun selectedVisibleItems(ids: Set<String>): List<MediaItem> {
         val selected = repository.itemsByIds(ids.toList())
             .filter {
-                !it.isLocked && it.trashedAt == 0L && it.kind == MediaKind.PHOTO
+                !it.isLocked && it.trashedAt == 0L && it.kind == MediaKind.PHOTO &&
+                    !isTimeCapsuleHidden(it.capsuleUntil)
             }
         require(selected.size == ids.size) {
             "Some selected photos are no longer available. Refresh the selection and try again."

@@ -6,15 +6,18 @@ import android.os.Build
 import com.mygallery.backup.Phase5WorkScheduler
 import com.mygallery.core.backup.backupIdempotencyTokenFromCaption
 import com.mygallery.core.domain.DownloadState
+import com.mygallery.core.domain.PortableArchiveCodec
 import com.mygallery.core.people.FaceIndexingController
 import com.mygallery.core.tdlib.ChannelSyncState
 import com.mygallery.core.tdlib.ChannelSyncStatus
 import com.mygallery.core.tdlib.FloodWaitPolicy
+import com.mygallery.core.tdlib.paginateGetChatHistory
 import com.mygallery.core.tdlib.resolveHistoryCursor
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.TdlibState
 import com.mygallery.core.tdlib.TdlibStatus
 import com.mygallery.core.tdlib.VisibleMediaDownload
+import com.mygallery.core.tdlib.SavedMessagesArchive
 import com.mygallery.core.tdlib.UploadedDocument
 import com.mygallery.core.tdlib.fullDownloadPriority
 import com.mygallery.core.tdlib.isPersistentTdlibMessageId
@@ -802,7 +805,208 @@ class AndroidTdlibController @Inject constructor(
 
     override suspend fun downloadOriginal(fileId: Int): String? {
         if (fileId == 0) return null
+        return downloadFileById(requireClient(), fileId, updateGallery = true)
+    }
+
+    override suspend fun downloadOriginalByRemoteId(remoteFileId: String): String? {
+        require(remoteFileId.isNotBlank()) { "A remote file ID is required." }
         val id = requireClient()
+        val file = request(
+            id,
+            JSONObject()
+                .put("@type", "getRemoteFile")
+                .put("remote_file_id", remoteFileId)
+                .put("file_type", JSONObject().put("@type", "fileTypeUnknown")),
+        )
+        return downloadFileById(id, file.optInt("id", 0), updateGallery = true)
+    }
+
+    override suspend fun uploadSavedMessagesArchive(
+        path: String,
+        archiveId: String,
+        sha256: String,
+    ): SavedMessagesArchive {
+        val source = File(path)
+        require(source.isFile && source.length() > 0L) { "The portable archive is not readable." }
+        val marker = PortableArchiveCodec.caption(archiveId, sha256)
+        require(PortableArchiveCodec.sha256(source) == sha256) {
+            "The local archive hash changed before upload."
+        }
+        val id = requireClient()
+        val chatId = savedMessagesChatId(id)
+        val inputDocument = JSONObject()
+            .put("@type", "inputDocument")
+            .put(
+                "document",
+                JSONObject().put("@type", "inputFileLocal").put("path", source.absolutePath),
+            )
+            .put("thumbnail", JSONObject.NULL)
+            .put("disable_content_type_detection", true)
+        val content = JSONObject()
+            .put("@type", "inputMessageDocument")
+            .put("document", inputDocument)
+            .put(
+                "caption",
+                JSONObject()
+                    .put("@type", "formattedText")
+                    .put("text", marker)
+                    .put("entities", org.json.JSONArray()),
+            )
+        val response = request(
+            id,
+            JSONObject()
+                .put("@type", "sendMessage")
+                .put("chat_id", chatId)
+                .put("topic_id", JSONObject.NULL)
+                .put("reply_to", JSONObject.NULL)
+                .put("options", JSONObject.NULL)
+                .put("reply_markup", JSONObject.NULL)
+                .put("input_message_content", content),
+            allowFloodWait = false,
+        )
+        val messageId = response.optLong("id", 0L)
+        if (messageId == 0L) throw IllegalStateException("TDLib did not return a Saved Messages ID.")
+        val uploaded = awaitVerifiedDocument(
+            id = id,
+            chatId = chatId,
+            messageId = messageId,
+            expectedSize = source.length(),
+            mimeType = "application/zip",
+            onProgress = {},
+            onMessageResolved = {},
+        )
+        val sent = request(
+            id,
+            JSONObject().put("@type", "getMessage").put("chat_id", chatId).put("message_id", uploaded.messageId),
+        )
+        val saved = savedArchiveFromMessage(sent, expectedChatId = chatId)
+            ?: throw IllegalStateException("The Saved Messages marker could not be verified.")
+        require(saved.reference.archiveId == archiveId && saved.reference.sha256 == sha256) {
+            "The uploaded Saved Messages marker does not match the archive."
+        }
+        return saved.copy(
+            byteCount = if (saved.byteCount > 0L) saved.byteCount else source.length(),
+            remoteFileId = uploaded.remoteFileId.ifEmpty { saved.remoteFileId },
+        )
+    }
+
+    override suspend fun listSavedMessagesArchives(): List<SavedMessagesArchive> {
+        val id = requireClient()
+        val chatId = savedMessagesChatId(id)
+        val found = linkedMapOf<Long, SavedMessagesArchive>()
+        paginateGetChatHistory(
+            fetchPage = { cursor ->
+                request(
+                    id,
+                    JSONObject()
+                        .put("@type", "getChatHistory")
+                        .put("chat_id", chatId)
+                        .put("from_message_id", cursor)
+                        .put("offset", 0)
+                        .put("limit", 100)
+                        .put("only_local", false),
+                ).optJSONArray("messages")?.messages().orEmpty()
+            },
+            messageId = { it.optLong("id", 0L) },
+            onPage = { messages ->
+                messages.forEach { message ->
+                    savedArchiveFromMessage(message, expectedChatId = chatId)?.let {
+                        found[it.messageId] = it
+                    }
+                }
+            },
+            maxPages = MAX_SAVED_HISTORY_PAGES,
+        )
+        return found.values.sortedByDescending { it.messageId }
+    }
+
+    override suspend fun downloadSavedMessagesArchive(archive: SavedMessagesArchive): String {
+        require(archive.chatId != 0L && archive.messageId != 0L)
+        val id = requireClient()
+        val message = request(
+            id,
+            JSONObject()
+                .put("@type", "getMessage")
+                .put("chat_id", archive.chatId)
+                .put("message_id", archive.messageId),
+        )
+        val saved = savedArchiveFromMessage(message, expectedChatId = archive.chatId)
+            ?: throw IllegalStateException("The Saved Messages archive marker is missing or invalid.")
+        require(saved.messageId == archive.messageId && saved.reference == archive.reference) {
+            "The Saved Messages archive identity changed."
+        }
+        require(archive.byteCount <= 0L || saved.byteCount <= 0L || saved.byteCount == archive.byteCount) {
+            "The Saved Messages archive size changed."
+        }
+        val documentFile = message.optJSONObject("content")?.optJSONObject("document")
+            ?.optJSONObject("document") ?: throw IllegalStateException("The archive document is missing.")
+        val fileId = documentFile.optInt("id", 0)
+        val resolvedFile = if (fileId > 0) {
+            documentFile
+        } else {
+            val remoteId = documentFile.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
+            require(remoteId.isNotBlank()) { "The archive has no downloadable file identity." }
+            request(
+                id,
+                JSONObject()
+                    .put("@type", "getRemoteFile")
+                    .put("remote_file_id", remoteId)
+                    .put("file_type", JSONObject().put("@type", "fileTypeUnknown")),
+            )
+        }
+        val path = downloadFileById(id, resolvedFile.optInt("id", 0), updateGallery = false)
+            ?: throw IllegalStateException("The Saved Messages archive could not be downloaded completely.")
+        val file = File(path)
+        if (archive.byteCount > 0L) require(file.length() == archive.byteCount) {
+            "The downloaded archive size does not match its Saved Messages record."
+        }
+        require(PortableArchiveCodec.sha256(file) == archive.reference.sha256) {
+            "The downloaded archive failed SHA-256 verification."
+        }
+        return path
+    }
+
+    private suspend fun savedMessagesChatId(id: Int): Long {
+        val me = request(id, JSONObject().put("@type", "getMe"))
+        val userId = me.optLong("id", 0L)
+        require(userId != 0L) { "TDLib did not return the current user." }
+        val chat = request(
+            id,
+            JSONObject()
+                .put("@type", "createPrivateChat")
+                .put("user_id", userId)
+                .put("force", true),
+        )
+        return chat.optLong("id", 0L).takeIf { it != 0L }
+            ?: throw IllegalStateException("TDLib did not resolve Saved Messages.")
+    }
+
+    private fun savedArchiveFromMessage(
+        message: JSONObject,
+        expectedChatId: Long,
+    ): SavedMessagesArchive? {
+        if (message.optLong("chat_id", 0L) != expectedChatId) return null
+        val messageId = message.optLong("id", 0L)
+        if (messageId == 0L) return null
+        val content = message.optJSONObject("content") ?: return null
+        if (content.optString("@type", "") != "messageDocument") return null
+        val caption = content.optJSONObject("caption")?.optString("text", "").orEmpty()
+        val reference = PortableArchiveCodec.parseCaption(caption) ?: return null
+        val document = content.optJSONObject("document") ?: return null
+        val file = document.optJSONObject("document") ?: return null
+        val size = file.optLong("size", 0L).takeIf { it > 0L }
+            ?: file.optLong("expected_size", 0L)
+        return SavedMessagesArchive(
+            chatId = expectedChatId,
+            messageId = messageId,
+            reference = reference,
+            byteCount = size,
+            remoteFileId = file.optJSONObject("remote")?.optString("unique_id", "").orEmpty(),
+        )
+    }
+
+    private suspend fun downloadFileById(id: Int, fileId: Int, updateGallery: Boolean): String? {
+        if (fileId <= 0) return null
         val file = request(
             id,
             JSONObject()
@@ -813,11 +1017,11 @@ class AndroidTdlibController @Inject constructor(
                 .put("limit", 0L)
                 .put("synchronous", true),
         )
-        applyFile(file, id)
-        val local = file.optJSONObject("local")
-        val path = local?.optString("path", "").orEmpty()
+        if (updateGallery) applyFile(file, id)
+        val local = file.optJSONObject("local") ?: return null
+        val path = local.optString("path", "").orEmpty()
         return path.takeIf {
-            local?.optBoolean("is_downloading_completed", false) == true &&
+            local.optBoolean("is_downloading_completed", false) == true &&
                 File(it).isFile && File(it).length() > 0L
         }
     }
@@ -1496,5 +1700,6 @@ class AndroidTdlibController @Inject constructor(
         const val PAGE_SIZE = 50
         const val PHOTO_FILTER = "searchMessagesFilterPhoto"
         const val DOCUMENT_FILTER = "searchMessagesFilterDocument"
+        const val MAX_SAVED_HISTORY_PAGES = 100
     }
 }

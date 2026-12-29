@@ -19,13 +19,21 @@ fun captionHashtags(caption: String): List<String> =
         .map { it.groupValues[1].lowercase() }
         .distinct()
         .sorted()
+        .toList()
 
 /**
  * Builds albums from Telegram media albums and caption hashtags. Explicit media albums retain
  * their stable Telegram ID; hashtag albums use a local, deterministic ID.
  */
-fun buildAlbums(items: List<MediaItem>): List<GalleryAlbum> {
-    val visible = items.filter { !it.isLocked && it.trashedAt == 0L && it.kind == MediaKind.PHOTO }
+fun buildAlbums(
+    items: List<MediaItem>,
+    now: Long = System.currentTimeMillis(),
+    includeCapsules: Boolean = false,
+): List<GalleryAlbum> {
+    val visible = items.filter { item ->
+        !item.isLocked && item.trashedAt == 0L && item.kind == MediaKind.PHOTO &&
+            (includeCapsules || !isTimeCapsuleHidden(item.capsuleUntil, now))
+    }
     val mediaAlbums = visible.filter { it.albumId != 0L }
         .groupBy { it.albumId }
         .toSortedMap()
@@ -57,7 +65,9 @@ fun buildAlbums(items: List<MediaItem>): List<GalleryAlbum> {
 fun onThisDayItems(items: List<MediaItem>, now: Long = System.currentTimeMillis()): List<MediaItem> {
     val current = calendarAt(now)
     return items.filter { item ->
-        if (item.isLocked || item.trashedAt != 0L || item.kind != MediaKind.PHOTO || item.takenAt <= 0L) {
+        if (item.isLocked || item.trashedAt != 0L || item.kind != MediaKind.PHOTO ||
+            item.takenAt <= 0L || isTimeCapsuleHidden(item.capsuleUntil, now)
+        ) {
             return@filter false
         }
         val taken = calendarAt(item.takenAt)
@@ -72,6 +82,7 @@ fun monthlyMemoryItems(
     items: List<MediaItem>,
     year: Int,
     monthZeroBased: Int,
+    now: Long = System.currentTimeMillis(),
 ): List<MediaItem> {
     require(monthZeroBased in 0..11)
     val start = calendarAt(0L).apply {
@@ -83,6 +94,7 @@ fun monthlyMemoryItems(
     }
     return items.filter { item ->
         !item.isLocked && item.trashedAt == 0L && item.kind == MediaKind.PHOTO &&
+            !isTimeCapsuleHidden(item.capsuleUntil, now) &&
             item.takenAt >= start && item.takenAt < endCalendar.timeInMillis
     }.sortedBy { it.takenAt }
 }
