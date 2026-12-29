@@ -19,7 +19,7 @@
 - Verified the pinned TDLib v1.8.72 schema signatures for `inputFileLocal`, `inputDocument`, `inputMessageDocument`, `sendMessage`, `getMessage`, `downloadFile`, and `deleteMessages`.
 - Verified the AndroidX EXIF constants/methods used by the editor and the folder-picker contract against official sources.
 - Added core tests for hashtag albums, locked-item exclusion, memories/date ranges, and the exact 30-day trash boundary; extended mapper tests for compressed photos and document filenames and added a smart-index invalidation regression test.
-- Ran tree-sitter parsing over 80 Kotlin files, whitespace/diff checks, XML parsing, and focused schema/column consistency checks. Executed the complete 3→4 SQL statement sequence against a synthetic SQLite v3 database, including row copying, all indexes, backup-table creation, and new-column defaults. **No Gradle build, Kotlin/Android compilation, Android lint, APK install, or device test has run in this sandbox because Java, the Android SDK platform, and ADB are unavailable; attempts to obtain a toolchain were blocked by the sandbox network.**
+- Ran tree-sitter parsing over 80 Kotlin files, whitespace/diff checks, XML parsing, and focused schema/column consistency checks. Executed the complete 3→4 SQL statement sequence against a synthetic SQLite v3 database, including row copying, all indexes, backup-table creation, and new-column defaults. **No Gradle build, Kotlin/Android compilation, Android lint, APK install, or device test has run in this sandbox because a full JDK, the Android SDK platform, and ADB are unavailable; attempts to obtain a toolchain were blocked by the sandbox network.**
 
 ## Required validation notes
 
