@@ -8,7 +8,7 @@
 - **On-device intelligence:** bundled ML Kit image labeling and Latin text recognition run in a charging-constrained WorkManager request. Results are stored in Room and are searchable without sending photos to a server.
 - **Memories:** same-day previous-year photos and a current-month auto-playing pan/zoom reel.
 - **Non-destructive editing:** crop, 90-degree rotation, brightness, contrast, saturation, and filters render to a new app-owned JPEG. Common EXIF tags are copied when supported; the source item is not overwritten.
-- **Trash and recovery:** moving an item to trash does not immediately delete channel content. Restore is blocked after the strict 30-day recovery boundary; permanent deletion becomes available only after that boundary. Touching an already-trashed row does not restart the clock. A daily worker purges only expired rows and retains them if channel deletion fails.
+- **Trash and recovery:** moving an item to trash does not immediately delete channel content. Restore is blocked after the strict 30-day recovery boundary; permanent deletion becomes available only after that boundary and requires a fresh explicit confirmation. Touching an already-trashed row does not restart the clock. The legacy daily purge is cancelled; expired rows remain recoverable until the user confirms deletion, and a failed remote deletion retains the row.
 - **Biometric locked folder:** strong-biometric authentication gates the locked folder. Locked rows are excluded from search and memory queries.
 - **Sharing/downloads:** single and multiple selection, TDLib original download when necessary, `FileProvider` sharing, and public Pictures downloads.
 - **Compressed-photo honesty:** `messagePhoto` items are marked separately from original image documents. The info sheet and editor explicitly state that only the posting date exists and Telegram supplied no EXIF for the compressed post.
@@ -49,7 +49,7 @@ TDLib verification checks the sent message/remote identity, upload completion, a
 
 1. Test single and multiple share/download actions with both cached and remote originals.
 2. Edit crop/rotation/adjustments/filters and confirm a new copy is saved while the original remains unchanged.
-3. Move an item to trash, restore it before 30 days, and verify no channel deletion occurs. After expiry, verify cleanup and failure retention.
+3. Move an item to trash, restore it before 30 days, and verify no channel deletion occurs. After expiry, verify that no automatic deletion occurs; then confirm permanent deletion and test remote-failure retention.
 4. Check “On this day” and monthly auto-play, including pan/zoom motion and locked-item exclusion.
 
 ## Environment notes

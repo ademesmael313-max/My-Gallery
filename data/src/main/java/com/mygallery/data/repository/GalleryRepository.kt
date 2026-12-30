@@ -5,6 +5,7 @@ import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.map
+import com.mygallery.core.domain.DeletionConfirmation
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.RecentSearch
 import com.mygallery.core.domain.requireFutureCapsuleDate
@@ -94,7 +95,7 @@ interface GalleryRepository {
     suspend fun moveToTrash(id: String, trashedAt: Long = System.currentTimeMillis())
     suspend fun restoreFromTrash(id: String)
     suspend fun saveLocalCopy(item: MediaItem)
-    suspend fun deletePermanently(item: MediaItem)
+    suspend fun deletePermanently(item: MediaItem, confirmationGranted: Boolean = false)
 }
 
 @Singleton
@@ -294,7 +295,8 @@ class RoomGalleryRepository @Inject constructor(
 
     override suspend fun saveLocalCopy(item: MediaItem) = dao.insertLocalItem(item.toEntity())
 
-    override suspend fun deletePermanently(item: MediaItem) {
+    override suspend fun deletePermanently(item: MediaItem, confirmationGranted: Boolean) {
+        DeletionConfirmation.requireConfirmed(confirmationGranted)
         // Never delete a TDLib cache file as a side effect of a database row deletion. Only
         // app-owned editor copies and verified portable-restore files are safe deletion targets.
         if (item.isLocalCopy) {

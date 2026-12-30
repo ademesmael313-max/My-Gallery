@@ -56,8 +56,8 @@ import javax.inject.Singleton
 /**
  * Official TDLib JSONJava implementation.
  *
- * The native library is deliberately loaded here, rather than allowing JsonClient's static
- * initializer to fail during class loading. All expected setup failures become TdlibState.ERROR.
+ * The native library is loaded explicitly before the first JsonClient use so a missing or
+ * incompatible ABI becomes TdlibState.ERROR before any native method is called.
  */
 @Singleton
 class AndroidTdlibController @Inject constructor(
@@ -153,8 +153,8 @@ class AndroidTdlibController @Inject constructor(
             // Let the previous receive loop finish before creating a client after logout.
             receiveJob?.join()
             receiveJob = null
-            // JsonClient also loads this library in its static initializer. Loading it here
-            // lets us catch a missing/incompatible ABI before touching any native method.
+            // Load before touching JsonClient so its static initializer cannot print a native
+            // path/stack trace. The official binding is retained byte-for-byte.
             System.loadLibrary("tdjsonjava")
             // TDLib defaults to verbose native logging. Install an empty log stream before
             // creating a client so requests, response payloads, and photo metadata cannot leak.

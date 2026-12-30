@@ -6,7 +6,7 @@ import androidx.work.Configuration
 import com.mygallery.backup.BackupManager
 import com.mygallery.backup.FaceIndexingManager
 import com.mygallery.backup.Phase5WorkScheduler
-import com.mygallery.backup.scheduleTrashCleanup
+import com.mygallery.backup.disableAutomaticTrashCleanup
 import com.mygallery.core.tdlib.TdlibController
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
@@ -40,7 +40,7 @@ class MyGalleryApplication : Application(), Configuration.Provider {
         phase5WorkScheduler.scheduleSmartIndex()
         faceIndexingManager.schedule()
         backupManager.restoreAfterRestart()
-        scheduleTrashCleanup(this)
+        disableAutomaticTrashCleanup(this)
     }
 
     override fun onTerminate() {

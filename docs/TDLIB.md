@@ -12,8 +12,8 @@ The stable pin is:
 - Schema SHA-256: `9d1976eb178f1c62adac7397e6b88c70b8975ab1dfe42d2eb6176d22aec6e8ab`
 - Official `JsonClient.java` SHA-256: `e92666f288e599d1c55bf5d24774f5e3e890b0999b0629931a7cf627a4323510`
 
-`v1.8.73` was visible on `master` when this phase was prepared, but it had no official stable
-tag. The project does not silently track `master`.
+As of 2026-12-29, the GitHub tag listing reports `v1.8.72` as the newest stable tag and does not
+return a `v1.8.73` tag. The project does not silently track `master`.
 
 The app uses `org.drinkless.tdlib.JsonClient` and `libtdjsonjava.so`. It does **not** mix the
 standard Java JNI `Client.java`/`TdApi.java`/`libtdjni.so` integration with this binding. The

@@ -13,8 +13,9 @@
   download, `FileProvider` share, and Pictures download implementations. Pre-Android-10 storage
   permission handling is retained.
 - **Trash and recovery:** moving to trash does not delete channel content. Restore remains guarded
-  by the strict 30-day interval in both the UI and Room update. Expired cleanup still deletes the
-  channel item only after that interval and retains the row when remote deletion fails.
+  by the strict 30-day interval in both the UI and Room update. After that interval, permanent
+  deletion requires fresh explicit confirmation; the legacy automatic purge is cancelled and a
+  failed remote deletion retains the row.
 - **Locked folder:** strong-biometric authentication gates access. Search results are refiltered
   against current locked/trashed collections, ordinary detail reads exclude trash, and viewer
   candidates no longer retain a trashed full image. There is no app-widget provider in this
@@ -43,7 +44,8 @@ structural checks are not substitutes for Room, Compose, biometric, or TDLib dev
 2. In Photos, Search, Albums, and Library, select multiple cached and remote photos and verify
    multi-share and multi-download, including permission denial on an older supported Android.
 3. Move a photo to trash and confirm its channel post remains. Restore it before 30 days and verify
-   that it returns without a channel deletion. Check the exact expiry boundary and cleanup failure
-   retention on a device/test channel.
+   that it returns without a channel deletion. Check the exact expiry boundary, verify that no
+   automatic purge occurs, and test confirmed deletion and remote-failure retention on a
+   device/test channel.
 4. Lock a photo and verify it is absent from search, memories, timeline, albums, and any future
    widget query. Unlock with a strong biometric, re-lock, and repeat.
