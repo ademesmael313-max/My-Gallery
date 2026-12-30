@@ -58,6 +58,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     ksp(libs.hilt.compiler)
+    ksp(libs.kotlin.metadata.jvm)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

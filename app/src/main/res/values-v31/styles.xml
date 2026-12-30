@@ -4,7 +4,6 @@
         <item name="android:windowSplashScreenBackground">@color/splash_background</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
         <item name="android:windowSplashScreenAnimationDuration">300</item>
-        <item name="android:postSplashScreenTheme">@style/Theme.MyGallery.Base</item>
         <item name="android:windowBackground">@android:color/white</item>
     </style>
 </resources>
