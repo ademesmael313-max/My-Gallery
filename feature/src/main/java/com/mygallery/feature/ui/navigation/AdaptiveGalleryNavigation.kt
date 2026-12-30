@@ -12,7 +12,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Spring
@@ -216,7 +215,7 @@ fun AdaptiveGalleryNavigation(
                                 .fillMaxWidth()
                                 .navigationBarsPadding(),
                         ) {
-                            AnimatedVisibility(
+                            androidx.compose.animation.AnimatedVisibility(
                                 visible = navigationBarVisible || selectionToolbarVisible,
                                 modifier = Modifier.align(Alignment.BottomCenter),
                                 enter = slideInVertically { it } + fadeIn(),
