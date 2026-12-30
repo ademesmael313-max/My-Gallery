@@ -8,12 +8,12 @@ import androidx.work.CoroutineWorker
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.Result
+import androidx.work.ListenableWorker.Result
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
-import com.google.mlkit.vision.label.imagelabeling.ImageLabeling
+import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.mygallery.core.domain.SMART_INDEX_MAX_ATTEMPTS
