@@ -864,7 +864,7 @@ class AndroidTdlibController @Inject constructor(
             if (remoteComplete && remoteId.isNotEmpty() && sizeMatches && actualIsPersistent) {
                 return UploadedDocument(
                     messageId = actualMessageId,
-                    fileId = file?.optInt("id", 0) ?: 0,
+                    fileId = file.optInt("id", 0),
                     remoteFileId = remoteId,
                     byteCount = if (fileSize > 0L) fileSize else uploadedSize,
                 )
@@ -1410,8 +1410,8 @@ class AndroidTdlibController @Inject constructor(
             cancelDownload(fileId)
         }
         nextItems.values.forEachIndexed { index, item ->
-            val fullReady = item.fullPath != null && File(item.fullPath).isFile
-            val thumbnailReady = item.thumbnailPath != null && File(item.thumbnailPath).isFile ||
+            val fullReady = item.fullPath?.let { File(it).isFile } == true
+            val thumbnailReady = item.thumbnailPath?.let { File(it).isFile } == true ||
                 fullReady && item.fullFileId == item.thumbnailFileId
             val thumbnailPriority = thumbnailDownloadPriority(index)
             val fullPriority = fullDownloadPriority(index)
