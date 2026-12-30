@@ -8,7 +8,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.Result
+import androidx.work.ListenableWorker.Result
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.mygallery.core.people.FaceIndexingController

@@ -138,7 +138,7 @@ class FaceModelStore @Inject constructor(
 
     private fun validateExisting(): VerifiedFaceModel? {
         val atomic = AtomicFile(provenanceFile)
-        if (!atomic.exists()) return null
+        // openRead performs the existence check and recovers a legacy .bak file when present.
         return try {
             // openRead also recovers the legacy .bak file left by an interrupted replacement.
             val certificateBytes = atomic.openRead().use { it.readBytes() }
