@@ -141,8 +141,8 @@ internal object TdlibMessageMapper {
             thumbnail = thumbnailFile?.let { file ->
                 ThumbnailSource(
                     file = file,
-                    width = thumbnail?.optInt("width", 0) ?: 0,
-                    height = thumbnail?.optInt("height", 0) ?: 0,
+                    width = thumbnail.optInt("width", 0),
+                    height = thumbnail.optInt("height", 0),
                 )
             },
         )

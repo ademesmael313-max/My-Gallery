@@ -47,8 +47,8 @@ class OnDeviceFacePipeline @Inject constructor(
         try {
             val faces = withTimeout(30_000L) {
                 detector.process(InputImage.fromBitmap(bitmap, 0)).await()
-            }.sortedWith(compareBy<Face> { it.boundingBox?.top ?: Int.MAX_VALUE }
-                .thenBy { it.boundingBox?.left ?: Int.MAX_VALUE })
+            }.sortedWith(compareBy<Face> { it.boundingBox.top }
+                .thenBy { it.boundingBox.left })
             val keyOccurrences = mutableMapOf<String, Int>()
             for (face in faces) {
                 val candidate = try {
@@ -137,7 +137,7 @@ class OnDeviceFacePipeline @Inject constructor(
     }
 
     private fun alignFace(source: Bitmap, face: Face): AlignedFace {
-        val box = face.boundingBox ?: throw IllegalStateException("Face bounds are unavailable.")
+        val box = face.boundingBox
         // The ArcFace template is ordered left-to-right in image space. ML Kit's left/right
         // names are subject-relative, so swap each pair to avoid a reflected alignment.
         val points = listOf(
