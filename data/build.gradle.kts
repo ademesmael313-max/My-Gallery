@@ -28,6 +28,7 @@ ksp {
 dependencies {
     api(project(":core"))
     implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.paging)
     implementation(libs.androidx.paging.runtime)
     implementation(libs.hilt.android)
     implementation(libs.kotlinx.coroutines.android)
