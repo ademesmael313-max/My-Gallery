@@ -42,7 +42,7 @@ and is not measured yet.
 - Asynchronous TDLib initialization with configuration/native error states and exact
   `FLOOD_WAIT_<seconds>` delay handling.
 - Existing Room-first gallery/detail behavior, loading, empty, error, and offline states.
-- No channel-photo delete operation in the Phase 0 foundation; Phase 5 adds only recovery-window-guarded deletion.
+- No channel-photo delete operation in the Phase 0 foundation; Phase 5 adds recovery-window- and confirmation-guarded deletion.
 
 ## Phase 1 source included
 
@@ -88,8 +88,9 @@ See [PHASE_2.md](PHASE_2.md) for implementation details and the remaining device
   Wi-Fi/charging options, marker-based restart/network reconciliation, and verified-only cleanup.
 - Search, custom/native/hashtag albums, favorites, on-device ML Kit labels/OCR, memories, and
   biometric locked-folder behavior.
-- Non-destructive editing, 30-day trash recovery with guarded cleanup, and single/multiple
-  sharing and downloads. Compressed Telegram photo info sheets explicitly disclose the lack of EXIF.
+- Non-destructive editing, 30-day trash recovery with confirmation-only permanent deletion, and
+  single/multiple sharing and downloads. Compressed Telegram photo info sheets explicitly disclose
+  the lack of EXIF.
 
 See [PHASE_5.md](PHASE_5.md) for implementation details and the separate channel-rights, ML Kit,
 biometric, and device validation gates.

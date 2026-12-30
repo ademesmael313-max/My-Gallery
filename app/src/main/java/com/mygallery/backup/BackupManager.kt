@@ -17,6 +17,7 @@ import com.mygallery.core.backup.BackupState
 import com.mygallery.core.backup.BackupRecoveryPolicy
 import com.mygallery.core.backup.backupCaption
 import com.mygallery.core.backup.backupIdempotencyToken
+import com.mygallery.core.domain.DeletionConfirmation
 import com.mygallery.core.error.UserErrorMessage
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.UploadedDocument
@@ -748,7 +749,8 @@ class BackupManager @Inject constructor(
         return output.absolutePath
     }
 
-    override suspend fun freeUpSpace(backupId: String) {
+    override suspend fun freeUpSpace(backupId: String, confirmationGranted: Boolean) {
+        DeletionConfirmation.requireConfirmed(confirmationGranted)
         val record = mediaDao.backupById(backupId)
             ?: throw IllegalArgumentException("Backup record not found.")
         if (!BackupRecoveryPolicy.canDeleteVerifiedSource(

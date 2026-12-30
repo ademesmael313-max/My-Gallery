@@ -54,7 +54,8 @@ interface BackupController {
     suspend fun retry(backupId: String)
     /** Explicit user override after confirming that no matching channel post is visible. */
     suspend fun sendAgain(backupId: String)
-    suspend fun freeUpSpace(backupId: String)
+    /** Deletes a verified local original only after explicit user confirmation. */
+    suspend fun freeUpSpace(backupId: String, confirmationGranted: Boolean = false)
     suspend fun pause()
     suspend fun resume()
     fun updateSettings(settings: BackupSettings)

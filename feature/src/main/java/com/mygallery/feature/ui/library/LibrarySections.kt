@@ -197,6 +197,7 @@ private fun BackupSection(
 @Composable
 private fun BackupRow(backup: BackupItem, viewModel: LibraryViewModel) {
     var confirmSendAgain by remember { mutableStateOf(false) }
+    var confirmFreeUpSpace by remember(backup.id) { mutableStateOf(false) }
     Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Column(Modifier.padding(12.dp)) {
             Text(backup.fileName, style = MaterialTheme.typography.titleSmall, maxLines = 1)
@@ -224,7 +225,7 @@ private fun BackupRow(backup: BackupItem, viewModel: LibraryViewModel) {
                     TextButton(onClick = { confirmSendAgain = true }) { Text("Send again") }
                 }
                 if (backup.state == BackupState.VERIFIED && backup.sourceDeletedAt == 0L) {
-                    TextButton(onClick = { viewModel.freeUpSpace(backup.id) }) { Text("Free up space") }
+                    TextButton(onClick = { confirmFreeUpSpace = true }) { Text("Free up space") }
                 }
                 if (backup.sourceDeletedAt > 0L) Text("Original removed after verification", style = MaterialTheme.typography.bodySmall)
             }
@@ -253,42 +254,69 @@ private fun BackupRow(backup: BackupItem, viewModel: LibraryViewModel) {
             },
         )
     }
+    if (confirmFreeUpSpace) {
+        PhotoDeletionDialog(
+            title = "Delete the local original?",
+            message = "The verified channel copy will remain. This permanently deletes the picked local photo and any app-owned staged copy.",
+            confirmLabel = "Delete local original",
+            onDismiss = { confirmFreeUpSpace = false },
+            onConfirm = {
+                confirmFreeUpSpace = false
+                viewModel.freeUpSpace(backup.id, confirmationGranted = true)
+            },
+        )
+    }
 }
 
 @Composable
 private fun TrashSection(state: LibraryUiState, viewModel: LibraryViewModel) {
+    var pendingDeleteId by remember { mutableStateOf<String?>(null) }
     SectionTitle("Trash · 30-day recovery")
     Text(
-        "Channel deletion is blocked until the full recovery period has elapsed. Restoring keeps the channel item; expired items are cleaned up in the background.",
+        "Channel deletion is blocked until the full recovery period has elapsed. Restoring keeps the channel item; expired items require explicit confirmation before permanent deletion.",
         style = MaterialTheme.typography.bodySmall,
     )
     if (state.trashedItems.isEmpty()) {
         EmptyText("Trash is empty.")
     } else {
         state.trashedItems.forEach { item ->
-        Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            Column(Modifier.padding(12.dp)) {
-                Text(item.fileName.ifBlank { item.caption.ifBlank { "Photo" } })
-                val expires = trashExpiresAt(item.trashedAt)
-                val remaining = if (isTrashRecoveryAvailable(item.trashedAt)) {
-                    "Recovery until ${DateFormat.getDateTimeInstance().format(Date(expires))}"
-                } else {
-                    "Recovery period elapsed; permanent deletion is available"
-                }
-                Text(remaining, style = MaterialTheme.typography.bodySmall)
-                Row {
-                    TextButton(
-                        onClick = { viewModel.restoreFromTrash(item.id) },
-                        enabled = isTrashRecoveryAvailable(item.trashedAt),
-                    ) { Text("Restore") }
-                    TextButton(
-                        onClick = { viewModel.deletePermanently(listOf(item.id)) },
-                        enabled = !isTrashRecoveryAvailable(item.trashedAt),
-                    ) { Text("Delete permanently") }
+            Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(item.fileName.ifBlank { item.caption.ifBlank { "Photo" } })
+                    val expires = trashExpiresAt(item.trashedAt)
+                    val remaining = if (isTrashRecoveryAvailable(item.trashedAt)) {
+                        "Recovery until ${DateFormat.getDateTimeInstance().format(Date(expires))}"
+                    } else {
+                        "Recovery period elapsed; permanent deletion is available"
+                    }
+                    Text(remaining, style = MaterialTheme.typography.bodySmall)
+                    Row {
+                        TextButton(
+                            onClick = { viewModel.restoreFromTrash(item.id) },
+                            enabled = isTrashRecoveryAvailable(item.trashedAt),
+                        ) { Text("Restore") }
+                        TextButton(
+                            onClick = { pendingDeleteId = item.id },
+                            enabled = !isTrashRecoveryAvailable(item.trashedAt),
+                        ) { Text("Delete permanently") }
+                    }
                 }
             }
         }
     }
+    val pendingItem = state.trashedItems.firstOrNull { it.id == pendingDeleteId }
+    if (pendingItem != null) {
+        PhotoDeletionDialog(
+            title = "Delete this photo permanently?",
+            message = "This permanently deletes the channel post and any app-owned local copy. This cannot be undone.",
+            confirmLabel = "Delete permanently",
+            onDismiss = { pendingDeleteId = null },
+            onConfirm = {
+                val id = pendingItem.id
+                pendingDeleteId = null
+                viewModel.deletePermanently(listOf(id), confirmationGranted = true)
+            },
+        )
     }
 }
 
@@ -306,6 +334,7 @@ private fun LockedSection(
         style = MaterialTheme.typography.bodySmall,
     )
     var biometricMessage by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteId by remember { mutableStateOf<String?>(null) }
     val activity = context.findActivity() as? FragmentActivity
     val callback = remember {
         object : BiometricPrompt.AuthenticationCallback() {
@@ -401,7 +430,7 @@ private fun LockedSection(
                                 Text("Restore")
                             }
                             TextButton(
-                                onClick = { viewModel.deletePermanently(listOf(item.id)) },
+                                onClick = { pendingDeleteId = item.id },
                                 enabled = !isTrashRecoveryAvailable(item.trashedAt),
                             ) { Text("Delete permanently") }
                         }
@@ -412,6 +441,41 @@ private fun LockedSection(
             }
         }
     }
+    val pendingItem = state.lockedItems.firstOrNull { it.id == pendingDeleteId }
+    if (pendingItem != null) {
+        PhotoDeletionDialog(
+            title = "Delete this locked photo permanently?",
+            message = "This permanently deletes the channel post and any app-owned local copy. This cannot be undone.",
+            confirmLabel = "Delete permanently",
+            onDismiss = { pendingDeleteId = null },
+            onConfirm = {
+                val id = pendingItem.id
+                pendingDeleteId = null
+                viewModel.deletePermanently(listOf(id), confirmationGranted = true)
+            },
+        )
+    }
+}
+
+@Composable
+private fun PhotoDeletionDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(message) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 private tailrec fun android.content.Context.findActivity(): Activity? = when (this) {

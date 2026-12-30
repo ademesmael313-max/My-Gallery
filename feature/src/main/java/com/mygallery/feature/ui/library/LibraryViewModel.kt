@@ -10,6 +10,7 @@ import com.mygallery.core.backup.BackupController
 import com.mygallery.core.backup.BackupSettings
 import com.mygallery.core.backup.BackupSource
 import com.mygallery.core.domain.DateRange
+import com.mygallery.core.domain.DeletionConfirmation
 import com.mygallery.core.domain.CleanerDecision
 import com.mygallery.core.domain.CleanerReview
 import com.mygallery.core.domain.DownloadState
@@ -367,8 +368,9 @@ class LibraryViewModel @Inject constructor(
         backupController.sendAgain(id)
     }
 
-    fun freeUpSpace(id: String) = runAction {
-        backupController.freeUpSpace(id)
+    fun freeUpSpace(id: String, confirmationGranted: Boolean = false) = runAction {
+        DeletionConfirmation.requireConfirmed(confirmationGranted)
+        backupController.freeUpSpace(id, confirmationGranted = true)
     }
 
     fun search(
@@ -652,8 +654,9 @@ class LibraryViewModel @Inject constructor(
         mutableState.update { it.copy(message = "Downloaded the selected photo(s) to Pictures/MyGallery.") }
     }
 
-    /** Deletes channel content only after the full 30-day recovery window has elapsed. */
-    fun deletePermanently(ids: List<String>) = runAction {
+    /** Deletes channel content only after confirmation and the full 30-day recovery window. */
+    fun deletePermanently(ids: List<String>, confirmationGranted: Boolean = false) = runAction {
+        DeletionConfirmation.requireConfirmed(confirmationGranted)
         val state = mutableState.value
         val items = (state.trashedItems + state.lockedItems)
             .filter { it.trashedAt > 0L && it.id in ids }
@@ -675,7 +678,7 @@ class LibraryViewModel @Inject constructor(
                 if (!item.isLocalCopy) {
                     tdlibController.deleteChannelMessages(item.chatId, listOf(item.messageId))
                 }
-                repository.deletePermanently(item)
+                repository.deletePermanently(item, confirmationGranted = true)
             } catch (error: Exception) {
                 // Keep the trash row when remote deletion fails, so recovery is not lost.
                 mutableState.update { it.copy(message = UserErrorMessage.from(error, "Channel deletion failed.")) }
