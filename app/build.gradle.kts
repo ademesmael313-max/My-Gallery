@@ -186,6 +186,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.play.services)
 
     ksp(libs.hilt.compiler)
+    ksp(libs.kotlin.metadata.jvm)
 
     debugImplementation(libs.leakcanary.android)
 
