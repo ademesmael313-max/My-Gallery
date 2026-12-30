@@ -4,13 +4,12 @@ package com.mygallery.feature.ui.gallery
 
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.rememberSharedContentState
-import androidx.compose.animation.sharedElement
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +17,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.animateContentSize
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,7 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.stickyHeader
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Photo
@@ -190,7 +188,7 @@ fun TimelineGrid(
     fun updateAutoScroll(position: Offset) {
         val edge = with(density) { 48.dp.toPx() }
         val nearStart = position.y < edge
-        val nearEnd = position.y > (gridCoordinates?.size?.height ?: 0f) - edge
+        val nearEnd = position.y > (gridCoordinates?.size?.height?.toFloat() ?: 0f) - edge
         if (!nearStart && !nearEnd) {
             autoScrollJob?.cancel()
             autoScrollJob = null
@@ -202,8 +200,11 @@ fun TimelineGrid(
         autoScrollJob?.cancel()
         autoScrollDirection = direction
         autoScrollJob = scope.launch {
+            val scrollStep = with(density) { 24.dp.toPx() }
             while (isActive) {
-                listState.scrollBy(if (direction < 0) (-24).dp else 24.dp)
+                listState.scroll {
+                    scrollBy(if (direction < 0) -scrollStep else scrollStep)
+                }
                 delay(16)
             }
         }

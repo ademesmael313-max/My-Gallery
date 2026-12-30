@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -181,6 +182,7 @@ internal fun MemoryStoryViewer(
     val latestPlaying = rememberUpdatedState(playing)
     val latestOnDismiss = rememberUpdatedState(onDismiss)
     val visibleCallback = rememberUpdatedState(onVisibleItemsChanged)
+    val scope = rememberCoroutineScope()
 
     fun move(delta: Int) {
         index = storyDestination(safeIndex, delta, items.size)
@@ -256,7 +258,7 @@ internal fun MemoryStoryViewer(
                                 var resumeAfterHold = false
                                 var dragX = 0f
                                 var dragY = 0f
-                                val holdJob = launch {
+                                val holdJob = scope.launch {
                                     delay(STORY_HOLD_MS)
                                     if (!moved) {
                                         holdTriggered = true
@@ -278,9 +280,8 @@ internal fun MemoryStoryViewer(
                                             if (moved) {
                                                 dragX = delta.x
                                                 dragY = delta.y
-                                                dismiss.snapTo(
-                                                    (dragY / viewportHeight).coerceIn(0f, 1f),
-                                                )
+                                                val dismissTarget = (dragY / viewportHeight).coerceIn(0f, 1f)
+                                                scope.launch { dismiss.snapTo(dismissTarget) }
                                                 change.consume()
                                             }
                                         }
@@ -290,7 +291,7 @@ internal fun MemoryStoryViewer(
                                 }
                                 when {
                                     holdTriggered && !moved -> {
-                                        dismiss.snapTo(0f)
+                                        scope.launch { dismiss.snapTo(0f) }
                                         // Holding pauses while pressed; releasing resumes only if
                                         // playback was active when the hold began.
                                         if (resumeAfterHold) playing = true
@@ -298,19 +299,21 @@ internal fun MemoryStoryViewer(
                                     moved && dragY > closeThreshold &&
                                         abs(dragY) > abs(dragX) -> {
                                         playing = false
-                                        dismiss.animateTo(1f, tween(180))
-                                        latestOnDismiss.value()
+                                        scope.launch {
+                                            dismiss.animateTo(1f, tween(180))
+                                            latestOnDismiss.value()
+                                        }
                                     }
                                     moved && abs(dragX) > touchSlop &&
                                         abs(dragX) > abs(dragY) -> {
-                                        dismiss.snapTo(0f)
+                                        scope.launch { dismiss.snapTo(0f) }
                                         move(if (dragX < 0f) 1 else -1)
                                     }
                                     moved -> {
-                                        dismiss.animateTo(0f, tween(160))
+                                        scope.launch { dismiss.animateTo(0f, tween(160)) }
                                     }
                                     else -> {
-                                        dismiss.snapTo(0f)
+                                        scope.launch { dismiss.snapTo(0f) }
                                         move(if (down.position.x < viewportWidth / 2f) -1 else 1)
                                     }
                                 }

@@ -327,7 +327,7 @@ class LibraryViewModel @Inject constructor(
     }
 
     private fun isPhoto(file: DocumentFile): Boolean =
-        file.mimeType?.startsWith("image/") == true ||
+        file.type?.startsWith("image/") == true ||
             file.name?.substringAfterLast('.', "")?.lowercase(Locale.ROOT)
                 ?.let { it in setOf("jpg", "jpeg", "png", "webp", "heic", "heif") } == true
 

@@ -6,7 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -77,13 +77,13 @@ fun floatMotionSpec(
     animationsEnabled: Boolean,
     dampingRatio: Float = Spring.DampingRatioNoBouncy,
     stiffness: Float = Spring.StiffnessMedium,
-): AnimationSpec<Float> = if (animationsEnabled) {
+): FiniteAnimationSpec<Float> = if (animationsEnabled) {
     spring(dampingRatio = dampingRatio, stiffness = stiffness)
 } else {
     tween(durationMillis = 0)
 }
 
-fun sharedBoundsMotionSpec(animationsEnabled: Boolean): AnimationSpec<Rect> = if (animationsEnabled) {
+fun sharedBoundsMotionSpec(animationsEnabled: Boolean): FiniteAnimationSpec<Rect> = if (animationsEnabled) {
     spring(
         dampingRatio = Spring.DampingRatioNoBouncy,
         stiffness = Spring.StiffnessLow,
@@ -92,7 +92,7 @@ fun sharedBoundsMotionSpec(animationsEnabled: Boolean): AnimationSpec<Rect> = if
     tween(durationMillis = 0)
 }
 
-fun colorMotionSpec(animationsEnabled: Boolean): AnimationSpec<Color> = if (animationsEnabled) {
+fun colorMotionSpec(animationsEnabled: Boolean): FiniteAnimationSpec<Color> = if (animationsEnabled) {
     spring(
         dampingRatio = Spring.DampingRatioNoBouncy,
         stiffness = Spring.StiffnessMedium,
