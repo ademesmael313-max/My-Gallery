@@ -17,6 +17,9 @@ android {
     buildTypes {
         create("benchmark") {
             isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             matchingFallbacks += listOf("release")
         }
     }
