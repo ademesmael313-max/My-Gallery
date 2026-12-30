@@ -312,6 +312,6 @@ fun AppLockGate(
 
 private tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (this) {
     is FragmentActivity -> this
-    is ContextWrapper -> base.findFragmentActivity()
+    is ContextWrapper -> baseContext.findFragmentActivity()
     else -> null
 }

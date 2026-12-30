@@ -127,6 +127,6 @@ internal fun LibrarySelectionActions(
 
 private tailrec fun Context.findSelectionActivity(): Activity? = when (this) {
     is Activity -> this
-    is ContextWrapper -> base.findSelectionActivity()
+    is ContextWrapper -> baseContext.findSelectionActivity()
     else -> null
 }

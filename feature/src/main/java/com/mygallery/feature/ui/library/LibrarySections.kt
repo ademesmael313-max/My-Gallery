@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.mygallery.core.backup.BackupItem
@@ -48,6 +49,7 @@ import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.isTimeCapsuleHidden
 import com.mygallery.core.domain.isTrashRecoveryAvailable
 import com.mygallery.core.domain.trashExpiresAt
+import com.mygallery.feature.R
 import java.text.DateFormat
 import java.util.Date
 
@@ -414,6 +416,6 @@ private fun LockedSection(
 
 private tailrec fun android.content.Context.findActivity(): Activity? = when (this) {
     is Activity -> this
-    is ContextWrapper -> base.findActivity()
+    is ContextWrapper -> baseContext.findActivity()
     else -> null
 }

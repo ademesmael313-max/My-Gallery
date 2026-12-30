@@ -106,9 +106,10 @@ fun InfoSheet(
                     if (!visible) return@pointerInput
                     detectVerticalDragGestures(
                         onDragStart = { animationJob?.cancel() },
-                        onDrag = { change, dragAmount ->
-                            val delta = dragAmount.y / sheetHeight.coerceAtLeast(1f)
-                            progress.snapTo((progress.value + delta).coerceIn(0f, 1f))
+                        onVerticalDrag = { change, dragAmount ->
+                            val delta = dragAmount / sheetHeight.coerceAtLeast(1f)
+                            val target = (progress.value + delta).coerceIn(0f, 1f)
+                            scope.launch { progress.snapTo(target) }
                             change.consume()
                         },
                         onDragEnd = {

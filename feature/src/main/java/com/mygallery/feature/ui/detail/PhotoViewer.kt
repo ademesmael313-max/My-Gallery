@@ -5,7 +5,6 @@ package com.mygallery.feature.ui.detail
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.rememberSharedContentState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -374,21 +373,21 @@ fun PhotoViewer(
                                     pinchStartPanY = panY.value
                                 }
                                 val nextZoom = clampViewerZoom(pinchStartZoom * span / pinchStartSpan)
-                                zoom.snapTo(nextZoom)
                                 val limitX = viewportWidth * (nextZoom - 1f) * 0.5f
                                 val limitY = viewportHeight * (nextZoom - 1f) * 0.5f
-                                panX.snapTo(
-                                    resistPan(
-                                        pinchStartPanX + center.x - pinchStartCenter.x,
-                                        limitX,
-                                    ),
+                                val targetPanX = resistPan(
+                                    pinchStartPanX + center.x - pinchStartCenter.x,
+                                    limitX,
                                 )
-                                panY.snapTo(
-                                    resistPan(
-                                        pinchStartPanY + center.y - pinchStartCenter.y,
-                                        limitY,
-                                    ),
+                                val targetPanY = resistPan(
+                                    pinchStartPanY + center.y - pinchStartCenter.y,
+                                    limitY,
                                 )
+                                launchContent {
+                                    zoom.snapTo(nextZoom)
+                                    panX.snapTo(targetPanX)
+                                    panY.snapTo(targetPanY)
+                                }
                                 moved = true
                                 event.changes.forEach { if (it.pressed) it.consume() }
                             } else {
@@ -432,14 +431,13 @@ fun PhotoViewer(
                                     val delta = change.position - dragStart
                                     when (mode) {
                                         ViewerGestureMode.PAGER -> {
-                                            pagerOffset.snapTo(
-                                                resistPagerOffset(
-                                                    offset = dragStartPager + delta.x,
-                                                    width = viewportWidth,
-                                                    canPrevious = latestPreviousItem != null,
-                                                    canNext = latestNextItem != null,
-                                                ),
+                                            val targetOffset = resistPagerOffset(
+                                                offset = dragStartPager + delta.x,
+                                                width = viewportWidth,
+                                                canPrevious = latestPreviousItem != null,
+                                                canNext = latestNextItem != null,
                                             )
+                                            launchContent { pagerOffset.snapTo(targetOffset) }
                                             change.consume()
                                         }
                                         ViewerGestureMode.DISMISS -> {
@@ -447,7 +445,9 @@ fun PhotoViewer(
                                                 dragStartDismiss +
                                                     delta.y / viewportHeight.coerceAtLeast(1f),
                                             )
-                                            dismissState.progress.snapTo(progress)
+                                            launchContent {
+                                                dismissState.progress.snapTo(progress)
+                                            }
                                             if (progress > 0.15f && !dismissTicked) {
                                                 dismissTicked = true
                                                 haptic.performHapticFeedback(
@@ -457,20 +457,23 @@ fun PhotoViewer(
                                             change.consume()
                                         }
                                         ViewerGestureMode.INFO -> {
-                                            infoOffset.snapTo(
-                                                (dragStartInfo + delta.y).coerceIn(
-                                                    -viewportHeight * 0.35f,
-                                                    0f,
-                                                ),
+                                            val targetInfoOffset = (dragStartInfo + delta.y).coerceIn(
+                                                -viewportHeight * 0.35f,
+                                                0f,
                                             )
+                                            launchContent { infoOffset.snapTo(targetInfoOffset) }
                                             change.consume()
                                         }
                                         ViewerGestureMode.PAN -> {
                                             val currentZoom = zoom.value
                                             val limitX = viewportWidth * (currentZoom - 1f) * 0.5f
                                             val limitY = viewportHeight * (currentZoom - 1f) * 0.5f
-                                            panX.snapTo(resistPan(dragStartPanX + delta.x, limitX))
-                                            panY.snapTo(resistPan(dragStartPanY + delta.y, limitY))
+                                            val targetPanX = resistPan(dragStartPanX + delta.x, limitX)
+                                            val targetPanY = resistPan(dragStartPanY + delta.y, limitY)
+                                            launchContent {
+                                                panX.snapTo(targetPanX)
+                                                panY.snapTo(targetPanY)
+                                            }
                                             change.consume()
                                         }
                                         ViewerGestureMode.NONE, ViewerGestureMode.PINCH -> Unit
@@ -511,8 +514,10 @@ fun PhotoViewer(
                             }
                             ViewerGestureMode.PINCH -> {
                                 if (zoom.value <= 1.01f) {
-                                    panX.snapTo(0f)
-                                    panY.snapTo(0f)
+                                    launchContent {
+                                        panX.snapTo(0f)
+                                        panY.snapTo(0f)
+                                    }
                                 } else {
                                     settlePan(velocity)
                                 }
