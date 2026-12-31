@@ -187,6 +187,10 @@ class DetailViewModel @Inject constructor(
                     thumbnailFileId = item.thumbnailFileId,
                     fullPath = item.localPath,
                     thumbnailPath = item.thumbnailPath,
+                    chatId = item.chatId,
+                    messageId = item.messageId,
+                    fullRemoteFileId = item.remoteFileId,
+                    thumbnailRemoteFileId = item.thumbnailRemoteFileId,
                 )
             },
         )

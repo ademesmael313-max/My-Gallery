@@ -17,6 +17,31 @@ class VisibleDownloadPolicyTest {
     }
 
     @Test
+    fun `ambiguous numeric file owners are excluded without hiding shared variants of one row`() {
+        val items = listOf(
+            VisibleMediaDownload(mediaId = "a", fullFileId = 7, thumbnailFileId = 7),
+            VisibleMediaDownload(mediaId = "b", fullFileId = 7, thumbnailFileId = 8),
+            VisibleMediaDownload(mediaId = "c", fullFileId = 9, thumbnailFileId = 10),
+        )
+
+        assertEquals(listOf(items[2]), withoutAmbiguousFileIds(items))
+        assertEquals(listOf(items[0]), withoutAmbiguousFileIds(listOf(items[0])))
+    }
+
+    @Test
+    fun `conflicting duplicate media ids are excluded and identical duplicates collapse`() {
+        val original = VisibleMediaDownload(mediaId = "a", fullFileId = 7, thumbnailFileId = 8)
+        val conflicting = original.copy(fullFileId = 9)
+        val other = VisibleMediaDownload(mediaId = "b", fullFileId = 10, thumbnailFileId = 11)
+
+        assertEquals(listOf(other), withoutAmbiguousFileIds(listOf(original, conflicting, other)))
+        assertEquals(
+            listOf(original, other),
+            withoutAmbiguousFileIds(listOf(original, original, other)),
+        )
+    }
+
+    @Test
     fun `priority follows visible order and remains positive`() {
         assertEquals(32, thumbnailDownloadPriority(0))
         assertEquals(31, thumbnailDownloadPriority(1))

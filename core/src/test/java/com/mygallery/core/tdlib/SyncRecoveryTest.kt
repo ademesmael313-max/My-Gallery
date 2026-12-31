@@ -5,17 +5,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SyncRecoveryTest {
+    private fun serverId(value: Long): Long = value shl 20
+
     @Test
     fun interruptedSyncResumesSavedCursorWithoutRepeatingIt() {
         val requested = mutableSetOf<Long>()
         val indexed = mutableListOf<Long>()
-        var cursor = 80L // Persisted by the previous interrupted run.
+        var cursor = serverId(80L) // Persisted by the previous interrupted run.
         var guard = 0
 
         while (requested.add(cursor) && guard++ < 4) {
             val (messages, nextCursor) = when (cursor) {
-                80L -> listOf(80L, 70L) to 70L
-                70L -> listOf(70L) to 0L
+                serverId(80L) -> listOf(serverId(70L), serverId(60L)) to serverId(60L)
+                serverId(60L) -> listOf(serverId(50L)) to 0L
                 else -> error("Unexpected cursor $cursor")
             }
             indexed += messages
@@ -31,22 +33,25 @@ class SyncRecoveryTest {
             cursor = position.nextFromMessageId
         }
 
-        assertEquals(listOf(80L, 70L), requested.toList())
-        assertEquals(listOf(80L, 70L, 70L), indexed)
+        assertEquals(listOf(serverId(80L), serverId(60L)), requested.toList())
+        assertEquals(
+            listOf(serverId(70L), serverId(60L), serverId(50L)),
+            indexed,
+        )
         assertEquals(0L, cursor)
         assertTrue(requested.size == 2)
     }
 
     @Test
-    fun repeatedCursorFinishesInsteadOfLooping() {
-        val requested = mutableSetOf(100L)
-        val position = resolveHistoryCursor(
-            nextFromMessageId = 100L,
-            messageCount = 1,
-            cursorAlreadyRequested = 100L in requested,
-        )
+    fun repeatedCursorFailsInsteadOfCompleting() {
+        val error = runCatching {
+            resolveHistoryCursor(
+                nextFromMessageId = serverId(100L),
+                messageCount = 1,
+                cursorAlreadyRequested = true,
+            )
+        }.exceptionOrNull()
 
-        assertTrue(position.complete)
-        assertEquals(0L, position.nextFromMessageId)
+        assertTrue(error is IllegalArgumentException)
     }
 }

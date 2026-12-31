@@ -106,11 +106,7 @@ class CleanerManager @Inject constructor(
                 (item.byteCount == 0L || file.length() == item.byteCount)
             ) return file
         }
-        val path = when {
-            item.tdlibFileId > 0 -> tdlibController.downloadOriginal(item.tdlibFileId)
-            item.remoteFileId.isNotBlank() -> tdlibController.downloadOriginalByRemoteId(item.remoteFileId)
-            else -> null
-        } ?: return null
+        val path = tdlibController.downloadOriginal(item) ?: return null
         return File(path).takeIf { it.isFile && it.length() > 0L }
     }
 

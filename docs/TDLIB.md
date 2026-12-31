@@ -62,11 +62,28 @@ access before joining; that case goes directly to `joinChatByInviteLink`. For a 
 inaccessible history search may return `Can't access the chat`; that response, plus legacy
 membership errors, triggers a join attempt. Other request failures remain visible as sync errors.
 
-`foundChatMessages.next_from_message_id` is the next history boundary. The pager follows each new
-nonzero cursor with `offset=0`, does not infer completion from a short or empty page, and stops
-after indexing a response whose cursor was already requested (or whose cursor is zero). Batch
-writes and cursor updates are atomic in Room, so boundary duplicates are harmless and an
-interrupted pass can resume.
+`foundChatMessages.next_from_message_id` is the next history boundary. Filtered reconciliation
+follows each new nonzero cursor with `offset=0`; short pages can continue, and zero means completion.
+A repeated or boundary-colliding cursor is rejected before the page is committed so it cannot
+authorize partial reconciliation or deletion. Ordinary Saved Messages `getChatHistory` paging uses
+the pinned iterator's exclusive offset-zero anchor and separately rejects repeated nonzero cursors.
+Its `Messages` response has no continuation cursor, so an empty unfiltered page finishes that
+best-effort archive-listing pager. This is not proof of complete history: pinned TDLib explicitly
+warns that an empty answer can be a `getHistory`/`deleteMessages` race. Filtered reconciliation does
+not rely on that boundary; it follows a response-provided cursor and verifies deletion candidates
+with `getMessage`. A filtered `FoundChatMessages` page with a nonzero cursor can continue even when
+filtering made the emitted array empty. Batch writes and cursor updates are atomic in Room; an
+interrupted filtered request starts a fresh observation pass when its attempted cursor is ambiguous.
+
+`RemoteFile.unique_id` is a string in the pinned schema. The v1 database migration casts the old
+numeric `remote_file_id` to TEXT and sets `tdlib_file_id=0`; that exact shape is only a compatibility
+marker for preserving an existing cached row, never proof for a new download. A fresh positive-native
+`RemoteFile` pair is authoritative even when its unique ID contains only digits. Missing native IDs
+must be resolved through a verified `getRemoteFile` response before download. Request and download
+ownership generations are checked again before native sends, stale updates, and cache cleanup.
+Archive upload verification also requires a matching persistent server message ID and chat; temporary
+outgoing IDs are not durable archive locations. These guards do not prove the native
+refresh/`getRemoteFile` interleaving is race-free; that remains a device-test gate.
 
 ## Exact native build
 

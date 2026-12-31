@@ -1,5 +1,6 @@
 package com.mygallery.core.tdlib
 
+import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.PortableArchiveReference
 import kotlinx.coroutines.flow.StateFlow
 
@@ -31,6 +32,10 @@ data class VisibleMediaDownload(
     val thumbnailFileId: Int = 0,
     val fullPath: String? = null,
     val thumbnailPath: String? = null,
+    val chatId: Long = 0L,
+    val messageId: Long = 0L,
+    val fullRemoteFileId: String = "",
+    val thumbnailRemoteFileId: String = "",
 )
 
 enum class ChannelSyncStatus {
@@ -49,7 +54,7 @@ data class ChannelSyncState(
     val message: String? = null,
 )
 
-/** A Saved Messages document location and its authenticated portable-archive identity. */
+/** A Saved Messages document location with a persistent server ID and authenticated archive identity. */
 data class SavedMessagesArchive(
     val chatId: Long,
     val messageId: Long,
@@ -121,6 +126,34 @@ interface TdlibController {
     /** Downloads an original file and returns its local path, or null when no native file exists. */
     suspend fun downloadOriginal(fileId: Int): String? {
         throw UnsupportedOperationException("TDLib download is not available.")
+    }
+
+    /** Identity-aware overload used by gallery callers; lightweight test doubles retain the old API. */
+    suspend fun downloadOriginal(item: MediaItem): String? = when {
+        // A process-local numeric ID is never sufficient without a verified persistent identity.
+        isPersistentRemoteFileIdentity(item.tdlibFileId, item.remoteFileId) ->
+            downloadOriginalByRemoteId(item.remoteFileId)
+        else -> null
+    }
+
+    /**
+     * Cancels active work for one stable gallery row before its cache file is removed.
+     * Implementations must not cancel a reused native ID without request ownership. The default
+     * fails closed: an implementation without download tracking cannot authorize cache deletion.
+     */
+    suspend fun cancelDownloadForItem(item: MediaItem) {
+        throw UnsupportedOperationException("Download cancellation tracking is not available.")
+    }
+
+    /**
+     * Runs a cache deletion after all owned downloads are quiescent and while new work for these
+     * rows is suppressed. The default preserves the fail-closed cancellation contract; Android's
+     * implementation also holds its direct-download lock through [block].
+     */
+    suspend fun <T> withCacheCleanup(items: List<MediaItem>, block: suspend () -> T): T {
+        require(items.isNotEmpty()) { "Cache cleanup requires at least one stable media row." }
+        items.forEach { cancelDownloadForItem(it) }
+        return block()
     }
 
     /** Resolves a persistent remote unique ID when the process-local file ID is no longer known. */

@@ -6,6 +6,28 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 /** Preserves v1 rows while converting remote IDs to TEXT and adding Phase 1 metadata. */
 val MIGRATION_1_2 = object : Migration(1, 2) {
     override fun migrate(database: SupportSQLiteDatabase) {
+        // v1 did not enforce the later unique chat/message index. Keep non-canonical rows in a
+        // recovery table instead of failing the whole upgrade or silently discarding their files.
+        database.execSQL(
+            """
+            CREATE TABLE `legacy_media_item_duplicates` (
+                `id` TEXT NOT NULL,
+                `chat_id` INTEGER NOT NULL,
+                `message_id` INTEGER NOT NULL,
+                `taken_at` INTEGER NOT NULL,
+                `width` INTEGER NOT NULL,
+                `height` INTEGER NOT NULL,
+                `local_path` TEXT,
+                `remote_file_id` INTEGER NOT NULL,
+                `mime_type` TEXT NOT NULL,
+                `byte_count` INTEGER NOT NULL,
+                `kind` TEXT NOT NULL,
+                `download_state` TEXT NOT NULL,
+                `duplicate_of_id` TEXT NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent(),
+        )
         database.execSQL(
             """
             CREATE TABLE `media_items_v2` (
@@ -40,7 +62,37 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
                 `id`, `chat_id`, `message_id`, `taken_at`, `width`, `height`,
                 `local_path`, CAST(`remote_file_id` AS TEXT), 0, `mime_type`,
                 `byte_count`, `kind`, `download_state`, '', 0, 0
-            FROM `media_items`
+            FROM `media_items` AS candidate
+            WHERE NOT EXISTS (
+                SELECT 1 FROM `media_items` AS earlier
+                WHERE earlier.`chat_id` = candidate.`chat_id`
+                  AND earlier.`message_id` = candidate.`message_id`
+                  AND earlier.`id` < candidate.`id`
+            )
+            """.trimIndent(),
+        )
+        database.execSQL(
+            """
+            INSERT INTO `legacy_media_item_duplicates` (
+                `id`, `chat_id`, `message_id`, `taken_at`, `width`, `height`,
+                `local_path`, `remote_file_id`, `mime_type`, `byte_count`, `kind`,
+                `download_state`, `duplicate_of_id`
+            )
+            SELECT
+                candidate.`id`, candidate.`chat_id`, candidate.`message_id`, candidate.`taken_at`,
+                candidate.`width`, candidate.`height`, candidate.`local_path`, candidate.`remote_file_id`,
+                candidate.`mime_type`, candidate.`byte_count`, candidate.`kind`, candidate.`download_state`,
+                (SELECT canonical.`id` FROM `media_items` AS canonical
+                 WHERE canonical.`chat_id` = candidate.`chat_id`
+                   AND canonical.`message_id` = candidate.`message_id`
+                 ORDER BY canonical.`id` LIMIT 1)
+            FROM `media_items` AS candidate
+            WHERE EXISTS (
+                SELECT 1 FROM `media_items` AS earlier
+                WHERE earlier.`chat_id` = candidate.`chat_id`
+                  AND earlier.`message_id` = candidate.`message_id`
+                  AND earlier.`id` < candidate.`id`
+            )
             """.trimIndent(),
         )
         database.execSQL("DROP TABLE `media_items`")
@@ -270,6 +322,53 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
+/** Adds durable full-history reconciliation state without rebuilding any existing table. */
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL(
+            """
+            CREATE TABLE `channel_reconciliation_pass` (
+                `chat_id` INTEGER NOT NULL,
+                `pass_id` TEXT NOT NULL,
+                `status` TEXT NOT NULL,
+                `error` TEXT NOT NULL DEFAULT '',
+                `updated_at` INTEGER NOT NULL,
+                PRIMARY KEY(`chat_id`)
+            )
+            """.trimIndent(),
+        )
+        database.execSQL(
+            """
+            CREATE TABLE `channel_reconciliation_cursor` (
+                `chat_id` INTEGER NOT NULL,
+                `filter` TEXT NOT NULL,
+                `pass_id` TEXT NOT NULL,
+                `next_from_message_id` INTEGER NOT NULL DEFAULT 0,
+                `complete` INTEGER NOT NULL DEFAULT 0,
+                `requested_cursors` TEXT NOT NULL DEFAULT '',
+                `updated_at` INTEGER NOT NULL,
+                PRIMARY KEY(`chat_id`, `filter`)
+            )
+            """.trimIndent(),
+        )
+        database.execSQL(
+            """
+            CREATE TABLE `channel_reconciled_messages` (
+                `pass_id` TEXT NOT NULL,
+                `chat_id` INTEGER NOT NULL,
+                `message_id` INTEGER NOT NULL,
+                `is_media` INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(`pass_id`, `chat_id`, `message_id`)
+            )
+            """.trimIndent(),
+        )
+        database.execSQL(
+            "CREATE INDEX `index_channel_reconciled_messages_chat_media` " +
+                "ON `channel_reconciled_messages` (`chat_id`, `is_media`)",
+        )
+    }
+}
+
 /** Adds opt-in, encrypted on-device face groups without changing the Phase 7 smart index. */
 val MIGRATION_7_8 = object : Migration(7, 8) {
     override fun migrate(database: SupportSQLiteDatabase) {
@@ -346,6 +445,32 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
                 `model_version` TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY(`media_id`),
                 FOREIGN KEY(`media_id`) REFERENCES `media_items`(`id`) ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+    }
+}
+
+/** Adds the legacy duplicate recovery table to databases which started at v2 or later. */
+val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `legacy_media_item_duplicates` (
+                `id` TEXT NOT NULL,
+                `chat_id` INTEGER NOT NULL,
+                `message_id` INTEGER NOT NULL,
+                `taken_at` INTEGER NOT NULL,
+                `width` INTEGER NOT NULL,
+                `height` INTEGER NOT NULL,
+                `local_path` TEXT,
+                `remote_file_id` INTEGER NOT NULL,
+                `mime_type` TEXT NOT NULL,
+                `byte_count` INTEGER NOT NULL,
+                `kind` TEXT NOT NULL,
+                `download_state` TEXT NOT NULL,
+                `duplicate_of_id` TEXT NOT NULL,
+                PRIMARY KEY(`id`)
             )
             """.trimIndent(),
         )
