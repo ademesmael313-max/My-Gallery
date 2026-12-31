@@ -22,6 +22,17 @@ class UserErrorMessageTest {
     }
 
     @Test
+    fun deletionPermissionErrorCanBeShown() {
+        assertEquals(
+            "A channel message cannot be deleted for all users.",
+            UserErrorMessage.from(
+                SecurityException("A channel message cannot be deleted for all users."),
+                "Channel deletion failed. The local record was kept.",
+            ),
+        )
+    }
+
+    @Test
     fun nativeAndFilesystemDetailsAreNeverExposed() {
         val fallback = "The request could not be completed."
         assertEquals(

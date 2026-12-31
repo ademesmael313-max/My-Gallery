@@ -684,7 +684,14 @@ class LibraryViewModel @Inject constructor(
                 repository.deletePermanently(item, confirmationGranted = true)
             } catch (error: Exception) {
                 // Keep the trash row when remote deletion fails, so recovery is not lost.
-                mutableState.update { it.copy(message = UserErrorMessage.from(error, "Channel deletion failed.")) }
+                mutableState.update {
+                    it.copy(
+                        message = UserErrorMessage.from(
+                            error,
+                            "Channel deletion failed. The local record was kept.",
+                        ),
+                    )
+                }
             }
         }
         mutableState.update { it.copy(selectedIds = emptySet()) }

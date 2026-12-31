@@ -1007,42 +1007,49 @@ class AndroidTdlibController @Inject constructor(
             "Only persistent server message IDs can be deleted."
         }
         val id = requireClient()
-        // Check every message before issuing one revoke request, avoiding a partially approved
-        // batch when one message is not deletable for all users. Missing messages are already
-        // gone remotely and must not be sent back in the deleteMessages batch.
-        val deletableIds = mutableListOf<Long>()
-        for (messageId in messageIds) {
-            val message = try {
+        deleteChannelMessagesWithProperties(
+            chatId = chatId,
+            messageIds = messageIds,
+            getMessage = { messageId ->
+                try {
+                    val message = request(
+                        id,
+                        JSONObject()
+                            .put("@type", "getMessage")
+                            .put("chat_id", chatId)
+                            .put("message_id", messageId),
+                    )
+                    requireClientGeneration(id)
+                    message
+                } catch (error: TdlibRequestException) {
+                    if (error.code == 404) null else throw error
+                }
+            },
+            getMessageProperties = { messageId ->
+                try {
+                    val properties = request(
+                        id,
+                        JSONObject()
+                            .put("@type", "getMessageProperties")
+                            .put("chat_id", chatId)
+                            .put("message_id", messageId),
+                    )
+                    requireClientGeneration(id)
+                    properties
+                } catch (error: TdlibRequestException) {
+                    if (error.code == 404) null else throw error
+                }
+            },
+            deleteMessages = { deletableIds ->
                 request(
                     id,
                     JSONObject()
-                        .put("@type", "getMessage")
+                        .put("@type", "deleteMessages")
                         .put("chat_id", chatId)
-                        .put("message_id", messageId),
+                        .put("message_ids", org.json.JSONArray(deletableIds))
+                        .put("revoke", true),
                 )
-            } catch (error: TdlibRequestException) {
-                if (error.code == 404) continue
-                throw error
-            }
-            requireClientGeneration(id)
-            if (message.optLong("chat_id", 0L) != chatId ||
-                message.optLong("id", 0L) != messageId
-            ) {
-                throw IllegalStateException("TDLib returned a different channel message.")
-            }
-            if (message.optBoolean("can_be_deleted_for_all_users", false) != true) {
-                throw SecurityException("A channel message cannot be deleted for all users.")
-            }
-            deletableIds += messageId
-        }
-        if (deletableIds.isEmpty()) return
-        request(
-            id,
-            JSONObject()
-                .put("@type", "deleteMessages")
-                .put("chat_id", chatId)
-                .put("message_ids", org.json.JSONArray(deletableIds))
-                .put("revoke", true),
+            },
         )
     }
 
