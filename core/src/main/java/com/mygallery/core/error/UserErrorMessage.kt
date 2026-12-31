@@ -1,5 +1,7 @@
 package com.mygallery.core.error
 
+import com.mygallery.core.tdlib.DOCUMENT_POSTING_PERMISSION_MESSAGE
+
 /**
  * Allows only application-authored validation text to cross a UI/persistence boundary.
  *
@@ -15,7 +17,7 @@ object UserErrorMessage {
         "Enter your 2-step verification password.",
         "Some selected photos are no longer available. Refresh the selection and try again.",
         "No photos were found in that folder.",
-        "Channel posting rights are required. Ask a channel administrator to allow document posts.",
+        DOCUMENT_POSTING_PERMISSION_MESSAGE,
         "The selected folder is not readable.",
         "The selected file is unavailable.",
         "Backup record not found.",

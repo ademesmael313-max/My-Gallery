@@ -1,5 +1,6 @@
 package com.mygallery.core.error
 
+import com.mygallery.core.tdlib.DOCUMENT_POSTING_PERMISSION_MESSAGE
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -9,6 +10,14 @@ class UserErrorMessageTest {
         assertEquals(
             "Enter your phone number.",
             UserErrorMessage.from(IllegalArgumentException("Enter your phone number."), "Cloud request failed."),
+        )
+    }
+
+    @Test
+    fun postingPermissionGuidanceCanBeShown() {
+        assertEquals(
+            DOCUMENT_POSTING_PERMISSION_MESSAGE,
+            UserErrorMessage.from(SecurityException(DOCUMENT_POSTING_PERMISSION_MESSAGE), "Backup failed."),
         )
     }
 

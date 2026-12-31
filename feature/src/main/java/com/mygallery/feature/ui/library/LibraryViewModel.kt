@@ -36,6 +36,7 @@ import com.mygallery.core.domain.onThisDayItems
 import com.mygallery.core.domain.parsePeopleQuery
 import com.mygallery.core.domain.suggestedSearches as buildSuggestedSearches
 import com.mygallery.core.error.UserErrorMessage
+import com.mygallery.core.tdlib.DOCUMENT_POSTING_PERMISSION_MESSAGE
 import com.mygallery.core.tdlib.SavedMessagesArchive
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.VisibleMediaDownload
@@ -290,9 +291,7 @@ class LibraryViewModel @Inject constructor(
                 val allowed = tdlibController.canPostDocuments()
                 mutableState.update { it.copy(canPostDocuments = allowed) }
                 if (!allowed) {
-                    throw SecurityException(
-                        "Channel posting rights are required. Ask a channel administrator to allow document posts.",
-                    )
+                    throw SecurityException(DOCUMENT_POSTING_PERMISSION_MESSAGE)
                 }
                 backupController.enqueue(sources)
                 mutableState.update { it.copy(message = "Queued ${sources.size} photo(s) for backup.") }

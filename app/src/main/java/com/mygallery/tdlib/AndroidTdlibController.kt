@@ -16,6 +16,7 @@ import com.mygallery.core.domain.PortableArchiveCodec
 import com.mygallery.core.people.FaceIndexingController
 import com.mygallery.core.tdlib.ChannelSyncState
 import com.mygallery.core.tdlib.ChannelSyncStatus
+import com.mygallery.core.tdlib.DOCUMENT_POSTING_PERMISSION_MESSAGE
 import com.mygallery.core.tdlib.FloodWaitPolicy
 import com.mygallery.core.tdlib.encodeRequestedCursors
 import com.mygallery.core.tdlib.isExpectedRemoteFile
@@ -658,9 +659,20 @@ class AndroidTdlibController @Inject constructor(
     override suspend fun canPostDocuments(): Boolean {
         val id = requireClient()
         val chatId = channelId ?: return false
+        return hasDocumentPostingPermission(id, chatId)
+    }
+
+    /** Shared by the rights preview and the send boundary; ordinary member permissions do not apply. */
+    private suspend fun hasDocumentPostingPermission(id: Int, chatId: Long): Boolean {
         val chat = request(id, JSONObject().put("@type", "getChat").put("chat_id", chatId))
-        return chat.optJSONObject("permissions")
-            ?.optBoolean("can_send_documents", false) == true
+        return supergroupAllowsDocumentPosting(chat) { supergroupId ->
+            request(
+                id,
+                JSONObject()
+                    .put("@type", "getSupergroup")
+                    .put("supergroup_id", supergroupId),
+            )
+        }
     }
 
     override suspend fun uploadDocument(
@@ -679,11 +691,8 @@ class AndroidTdlibController @Inject constructor(
         val id = requireClient()
         val chatId = channelId
             ?: throw IllegalStateException("Resolve the channel before starting a backup.")
-        val chat = request(id, JSONObject().put("@type", "getChat").put("chat_id", chatId))
-        val canPost = chat.optJSONObject("permissions")
-            ?.optBoolean("can_send_documents", false) == true
-        if (!canPost) {
-            throw SecurityException("This channel does not grant document posting permission.")
+        if (!hasDocumentPostingPermission(id, chatId)) {
+            throw SecurityException(DOCUMENT_POSTING_PERMISSION_MESSAGE)
         }
 
         // v1.8.72 wraps inputFileLocal in inputDocument; using the older direct form silently

@@ -19,6 +19,7 @@ import com.mygallery.core.backup.backupCaption
 import com.mygallery.core.backup.backupIdempotencyToken
 import com.mygallery.core.domain.DeletionConfirmation
 import com.mygallery.core.error.UserErrorMessage
+import com.mygallery.core.tdlib.DOCUMENT_POSTING_PERMISSION_MESSAGE
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.UploadedDocument
 import com.mygallery.core.tdlib.isPersistentTdlibMessageId
@@ -81,7 +82,7 @@ class BackupManager @Inject constructor(
 
     override suspend fun enqueue(sources: List<BackupSource>) {
         if (!tdlibController.canPostDocuments()) {
-            throw SecurityException("Channel document posting permission is required for backup.")
+            throw SecurityException(DOCUMENT_POSTING_PERMISSION_MESSAGE)
         }
         val now = System.currentTimeMillis()
         for (source in sources.distinctBy { it.uri }) {

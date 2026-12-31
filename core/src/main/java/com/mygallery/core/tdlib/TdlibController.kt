@@ -54,6 +54,10 @@ data class ChannelSyncState(
     val message: String? = null,
 )
 
+/** Safe, application-authored guidance shared by backup denial paths. */
+const val DOCUMENT_POSTING_PERMISSION_MESSAGE =
+    "Channel posting is not allowed. Ask the channel owner or an administrator with Post messages permission."
+
 /** A Saved Messages document location with a persistent server ID and authenticated archive identity. */
 data class SavedMessagesArchive(
     val chatId: Long,
@@ -88,7 +92,7 @@ interface TdlibController {
         // Optional for lightweight test doubles; AndroidTdlibController implements the policy.
     }
 
-    /** True only when the resolved channel explicitly allows document posts. */
+    /** True only for a current creator or an administrator with Post messages permission. */
     suspend fun canPostDocuments(): Boolean = false
 
     /** Uploads an original local file as a document and verifies its remote identity. */
