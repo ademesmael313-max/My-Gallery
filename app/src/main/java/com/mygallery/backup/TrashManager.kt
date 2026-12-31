@@ -78,5 +78,5 @@ class TrashWorker @AssistedInject constructor(
 
 /** Cancels the legacy daily permanent purge; trash and restore remain available in the library. */
 fun disableAutomaticTrashCleanup(context: Context) {
-    WorkManager.getInstance(context).cancelUniquePeriodicWork("expired-trash-cleanup")
+    WorkManager.getInstance(context).cancelUniqueWork("expired-trash-cleanup")
 }
