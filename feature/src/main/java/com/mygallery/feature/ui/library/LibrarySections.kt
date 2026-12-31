@@ -49,6 +49,7 @@ import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.isTimeCapsuleHidden
 import com.mygallery.core.domain.isTrashRecoveryAvailable
 import com.mygallery.core.domain.trashExpiresAt
+import com.mygallery.core.tdlib.DOCUMENT_POSTING_PERMISSION_MESSAGE
 import com.mygallery.feature.R
 import java.text.DateFormat
 import java.util.Date
@@ -145,7 +146,7 @@ private fun BackupSection(
     )
     when (state.canPostDocuments) {
         true -> Text("Channel document posting is allowed.", color = MaterialTheme.colorScheme.primary)
-        false -> Text("Channel document posting is not allowed. Ask an administrator for posting rights.")
+        false -> Text(DOCUMENT_POSTING_PERMISSION_MESSAGE)
         null -> TextButton(onClick = viewModel::refreshChannelRights) { Text("Check channel posting rights") }
     }
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
