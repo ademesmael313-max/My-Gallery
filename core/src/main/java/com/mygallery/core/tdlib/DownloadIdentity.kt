@@ -1,8 +1,40 @@
 package com.mygallery.core.tdlib
 
-/** A gallery download is accepted only when both persistent file identities are present and equal. */
-fun isExpectedRemoteFile(actualUniqueId: String, expectedUniqueId: String): Boolean =
+/** Both TDLib remote identifiers are opaque strings; neither is a native numeric file ID. */
+fun isValidRemoteId(remoteFileId: String): Boolean =
+    remoteFileId.isNotBlank() && remoteFileId == remoteFileId.trim()
+
+fun isValidRemoteUniqueId(remoteUniqueId: String): Boolean =
+    remoteUniqueId.isNotBlank() && remoteUniqueId == remoteUniqueId.trim()
+
+/**
+ * True when remote.id can be passed to this app's downloadFile flow. TDLib permits HTTP(S)
+ * remote identifiers, but those files require updateFileGenerationStart/Stop callbacks which
+ * this app does not implement; treating them as ordinary downloads would be unsafe.
+ */
+fun isDownloadableRemoteId(remoteFileId: String): Boolean {
+    if (!isValidRemoteId(remoteFileId)) return false
+    val scheme = remoteFileId.substringBefore(':', "")
+    return !scheme.equals("http", ignoreCase = true) &&
+        !scheme.equals("https", ignoreCase = true)
+}
+
+/** Matches the remote.id used by getRemoteFile without confusing it with unique_id. */
+fun isExpectedRemoteFile(actualRemoteId: String, expectedRemoteId: String): Boolean =
+    isValidRemoteId(expectedRemoteId) && actualRemoteId == expectedRemoteId
+
+/** Matches the stable cross-user identity used to correlate gallery rows and old exports. */
+fun isExpectedRemoteUniqueFile(actualUniqueId: String, expectedUniqueId: String): Boolean =
     isValidRemoteUniqueId(expectedUniqueId) && actualUniqueId == expectedUniqueId
+
+/** Verifies both parts of a TDLib RemoteFile response. */
+fun isExpectedRemoteFile(
+    actualRemoteId: String,
+    expectedRemoteId: String,
+    actualUniqueId: String,
+    expectedUniqueId: String,
+): Boolean = isExpectedRemoteFile(actualRemoteId, expectedRemoteId) &&
+    isExpectedRemoteUniqueFile(actualUniqueId, expectedUniqueId)
 
 private fun isAsciiDecimal(value: String): Boolean =
     value.isNotEmpty() && value.all { it in '0'..'9' }
@@ -15,20 +47,45 @@ private fun isPositiveDecimal(value: String): Boolean =
  * fresh positive-native file may legitimately have an all-digit or signed-numeric unique ID.
  * Only blank or surrounding-whitespace values are malformed at this layer.
  */
-fun isValidRemoteUniqueId(remoteFileId: String): Boolean =
-    remoteFileId.isNotBlank() && remoteFileId == remoteFileId.trim()
 
-/** True for the exact legacy shape: no native ID and an arbitrary-length positive decimal ID. */
-fun isLegacyNumericRemoteFileIdentity(nativeFileId: Int, remoteFileId: String): Boolean =
-    nativeFileId == 0 && isPositiveDecimal(remoteFileId)
+/** True for the old v1 numeric compatibility shape; never proof of a downloadable identity. */
+fun isLegacyNumericRemoteUniqueIdentity(nativeFileId: Int, remoteUniqueId: String): Boolean =
+    nativeFileId == 0 && isPositiveDecimal(remoteUniqueId)
 
-/** Validates the native/RemoteFile pair without deciding whether it is persistent or legacy. */
+/** Validates a native ID and unique ID without deciding whether the native ID is persistent. */
+fun isValidRemoteUniqueIdentity(nativeFileId: Int, remoteUniqueId: String): Boolean =
+    nativeFileId >= 0 && isValidRemoteUniqueId(remoteUniqueId)
+
+/** A positive process-local ID and a valid unique ID are only a matching pair. */
+fun isPersistentRemoteUniqueIdentity(nativeFileId: Int, remoteUniqueId: String): Boolean =
+    nativeFileId > 0 && isValidRemoteUniqueId(remoteUniqueId)
+
+/** Validates the native ID and remote.id used to resolve a file. */
 fun isValidRemoteFileIdentity(nativeFileId: Int, remoteFileId: String): Boolean =
-    nativeFileId >= 0 && isValidRemoteUniqueId(remoteFileId)
+    nativeFileId >= 0 && isValidRemoteId(remoteFileId)
 
-/** A positive process-local ID and valid remote ID; zero native IDs must first be resolved. */
+/**
+ * A positive process-local ID and valid remote.id form a persistent matching pair. Download
+ * callers must separately require [isDownloadableRemoteId], since HTTP(S) remote IDs are valid
+ * identities but need unsupported file-generation callbacks.
+ */
 fun isPersistentRemoteFileIdentity(nativeFileId: Int, remoteFileId: String): Boolean =
-    nativeFileId > 0 && isValidRemoteUniqueId(remoteFileId)
+    nativeFileId > 0 && isValidRemoteId(remoteFileId)
+
+/** The complete identity required for a gallery row: native, remote.id, and unique_id. */
+fun isValidRemoteFileIdentity(
+    nativeFileId: Int,
+    remoteFileId: String,
+    remoteUniqueId: String,
+): Boolean = isValidRemoteFileIdentity(nativeFileId, remoteFileId) &&
+    isValidRemoteUniqueId(remoteUniqueId)
+
+fun isPersistentRemoteFileIdentity(
+    nativeFileId: Int,
+    remoteFileId: String,
+    remoteUniqueId: String,
+): Boolean = isPersistentRemoteFileIdentity(nativeFileId, remoteFileId) &&
+    isValidRemoteUniqueId(remoteUniqueId)
 
 /** A file update must resolve to one gallery row and, when supplied, that exact expected row. */
 fun validateFileIdentityMatches(

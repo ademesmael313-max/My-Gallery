@@ -14,7 +14,7 @@ class MediaItemProgressiveTest {
             minithumbnailWidth = 20,
             minithumbnailHeight = 10,
             thumbnailPath = "/tmp/thumb.jpg",
-            thumbnailRemoteFileId = "thumb-remote",
+            thumbnailRemoteUniqueId = "thumb-remote",
             thumbnailFileId = 22,
             thumbnailWidth = 320,
             thumbnailHeight = 240,
@@ -27,7 +27,7 @@ class MediaItemProgressiveTest {
         assertEquals(20, item.minithumbnailWidth)
         assertEquals(10, item.minithumbnailHeight)
         assertEquals("/tmp/thumb.jpg", item.thumbnailPath)
-        assertEquals("thumb-remote", item.thumbnailRemoteFileId)
+        assertEquals("thumb-remote", item.thumbnailRemoteUniqueId)
         assertEquals(22, item.thumbnailFileId)
         assertEquals(320, item.thumbnailWidth)
         assertEquals(240, item.thumbnailHeight)
@@ -38,14 +38,14 @@ class MediaItemProgressiveTest {
     fun `preserves thumbnail when refreshed message omits its metadata`() {
         val previous = entity().copy(
             thumbnailPath = "/tmp/thumb.jpg",
-            thumbnailRemoteFileId = "thumb-remote",
+            thumbnailRemoteUniqueId = "thumb-remote",
             thumbnailFileId = 22,
             thumbnailDownloadState = DownloadState.DOWNLOADED,
         )
         val refreshed = previous.copy(
             caption = "Edited",
             thumbnailPath = null,
-            thumbnailRemoteFileId = "",
+            thumbnailRemoteUniqueId = "",
             thumbnailFileId = 0,
             thumbnailDownloadState = DownloadState.NOT_DOWNLOADED,
         )
@@ -54,7 +54,7 @@ class MediaItemProgressiveTest {
 
         assertEquals("/tmp/thumb.jpg", preserved.thumbnailPath)
         assertEquals(22, preserved.thumbnailFileId)
-        assertEquals("thumb-remote", preserved.thumbnailRemoteFileId)
+        assertEquals("thumb-remote", preserved.thumbnailRemoteUniqueId)
         assertEquals(DownloadState.DOWNLOADED, preserved.thumbnailDownloadState)
     }
 
@@ -63,7 +63,7 @@ class MediaItemProgressiveTest {
         val previous = entity()
         val refreshed = previous.copy(
             localPath = null,
-            remoteFileId = "",
+            remoteUniqueId = "",
             tdlibFileId = 0,
             downloadState = DownloadState.NOT_DOWNLOADED,
         )
@@ -72,7 +72,7 @@ class MediaItemProgressiveTest {
 
         assertEquals("/tmp/full.jpg", preserved.localPath)
         assertEquals(7, preserved.tdlibFileId)
-        assertEquals("full-remote", preserved.remoteFileId)
+        assertEquals("full-remote", preserved.remoteUniqueId)
         assertEquals(DownloadState.DOWNLOADED, preserved.downloadState)
     }
 
@@ -80,17 +80,17 @@ class MediaItemProgressiveTest {
     fun `does not carry an old thumbnail to a different full file`() {
         val previous = entity().copy(
             thumbnailPath = "/tmp/old-thumb.jpg",
-            thumbnailRemoteFileId = "old-thumb-remote",
+            thumbnailRemoteUniqueId = "old-thumb-remote",
             thumbnailFileId = 22,
             thumbnailDownloadState = DownloadState.DOWNLOADED,
         )
         val refreshed = previous.copy(
             localPath = null,
-            remoteFileId = "new-full-remote",
+            remoteUniqueId = "new-full-remote",
             tdlibFileId = 99,
             downloadState = DownloadState.NOT_DOWNLOADED,
             thumbnailPath = null,
-            thumbnailRemoteFileId = "",
+            thumbnailRemoteUniqueId = "",
             thumbnailFileId = 0,
             thumbnailDownloadState = DownloadState.NOT_DOWNLOADED,
         )
@@ -99,7 +99,7 @@ class MediaItemProgressiveTest {
 
         assertNull(preserved.thumbnailPath)
         assertEquals(0, preserved.thumbnailFileId)
-        assertEquals("", preserved.thumbnailRemoteFileId)
+        assertEquals("", preserved.thumbnailRemoteUniqueId)
     }
 
     @Test
@@ -110,7 +110,7 @@ class MediaItemProgressiveTest {
         )
         val replacement = previous.copy(
             localPath = null,
-            remoteFileId = "different-remote",
+            remoteUniqueId = "different-remote",
             tdlibFileId = 99,
             downloadState = DownloadState.NOT_DOWNLOADED,
         )
@@ -128,7 +128,7 @@ class MediaItemProgressiveTest {
             minithumbnailWidth = 20,
             minithumbnailHeight = 10,
             thumbnailPath = "/tmp/old-thumb.jpg",
-            thumbnailRemoteFileId = "old-thumb-remote",
+            thumbnailRemoteUniqueId = "old-thumb-remote",
             thumbnailFileId = 22,
             thumbnailWidth = 320,
             thumbnailHeight = 240,
@@ -136,14 +136,14 @@ class MediaItemProgressiveTest {
         )
         val refreshed = previous.copy(
             localPath = null,
-            remoteFileId = "new-full-remote",
+            remoteUniqueId = "new-full-remote",
             tdlibFileId = 99,
             downloadState = DownloadState.NOT_DOWNLOADED,
             minithumbnail = "",
             minithumbnailWidth = 0,
             minithumbnailHeight = 0,
             thumbnailPath = null,
-            thumbnailRemoteFileId = "new-thumb-remote",
+            thumbnailRemoteUniqueId = "new-thumb-remote",
             thumbnailFileId = 99,
             thumbnailWidth = 0,
             thumbnailHeight = 0,
@@ -169,7 +169,7 @@ class MediaItemProgressiveTest {
             0L,
             previous.copy(
                 albumId = 0L,
-                remoteFileId = "different-full",
+                remoteUniqueId = "different-full",
                 tdlibFileId = 70,
                 localPath = null,
                 downloadState = DownloadState.NOT_DOWNLOADED,
@@ -185,7 +185,7 @@ class MediaItemProgressiveTest {
         width = 1080,
         height = 1920,
         localPath = "/tmp/full.jpg",
-        remoteFileId = "full-remote",
+        remoteUniqueId = "full-remote",
         tdlibFileId = 7,
         mimeType = "image/jpeg",
         byteCount = 2_048,

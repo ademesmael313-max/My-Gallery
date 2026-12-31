@@ -20,7 +20,11 @@ data class LegacyMediaItemDuplicateEntity(
     val width: Int,
     val height: Int,
     @ColumnInfo(name = "local_path") val localPath: String?,
-    @ColumnInfo(name = "remote_file_id") val remoteFileId: Long,
+    /**
+     * Raw v1 numeric value, stored as INTEGER in the recovery table. It is neither a TDLib
+     * unique_id nor a remote.id and is never copied into a v11 download/backfill column.
+     */
+    @ColumnInfo(name = "remote_file_id") val legacyRemoteFileId: Long,
     @ColumnInfo(name = "mime_type") val mimeType: String,
     @ColumnInfo(name = "byte_count") val byteCount: Long,
     val kind: String,

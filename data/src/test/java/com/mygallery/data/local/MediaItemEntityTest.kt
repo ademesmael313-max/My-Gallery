@@ -18,7 +18,8 @@ class MediaItemEntityTest {
             width = 1080,
             height = 1920,
             localPath = "/data/user/0/com.mygallery/files/media/42.jpg",
-            remoteFileId = "unique-7",
+            remoteUniqueId = "unique-7",
+            remoteFileId = "remote-7",
             tdlibFileId = 7,
             mimeType = "image/jpeg",
             byteCount = 2_048,
@@ -31,6 +32,8 @@ class MediaItemEntityTest {
             isLocked = true,
             trashedAt = 1_767_225_800_000,
             isLocalCopy = true,
+            thumbnailRemoteUniqueId = "thumb-unique-7",
+            thumbnailRemoteFileId = "thumb-remote-7",
         )
 
         val item = entity.toMediaItem()
@@ -42,7 +45,10 @@ class MediaItemEntityTest {
         assertEquals(entity.width, item.width)
         assertEquals(entity.height, item.height)
         assertEquals(entity.localPath, item.localPath)
+        assertEquals(entity.remoteUniqueId, item.remoteUniqueId)
         assertEquals(entity.remoteFileId, item.remoteFileId)
+        assertEquals(entity.thumbnailRemoteUniqueId, item.thumbnailRemoteUniqueId)
+        assertEquals(entity.thumbnailRemoteFileId, item.thumbnailRemoteFileId)
         assertEquals(entity.tdlibFileId, item.tdlibFileId)
         assertEquals(entity.mimeType, item.mimeType)
         assertEquals(entity.byteCount, item.byteCount)
@@ -67,7 +73,7 @@ class MediaItemEntityTest {
             width = 1080,
             height = 1080,
             localPath = null,
-            remoteFileId = "unique-8",
+            remoteUniqueId = "unique-8",
             tdlibFileId = 8,
             mimeType = "image/jpeg",
             byteCount = 1_024,
@@ -91,7 +97,7 @@ class MediaItemEntityTest {
             width = 1080,
             height = 1920,
             localPath = "/tmp/photo.jpg",
-            remoteFileId = "unique-7",
+            remoteUniqueId = "unique-7",
             tdlibFileId = 7,
             mimeType = "image/jpeg",
             byteCount = 2_048,
@@ -101,7 +107,7 @@ class MediaItemEntityTest {
         val edited = previous.copy(caption = "Edited", localPath = null, downloadState = DownloadState.NOT_DOWNLOADED)
         assertEquals("/tmp/photo.jpg", edited.withPreservedDownload(previous).localPath)
 
-        val replacement = edited.copy(remoteFileId = "unique-8", tdlibFileId = 8)
+        val replacement = edited.copy(remoteUniqueId = "unique-8", tdlibFileId = 8)
         assertNull(replacement.withPreservedDownload(previous).localPath)
     }
 
@@ -115,7 +121,7 @@ class MediaItemEntityTest {
             width = 1080,
             height = 1920,
             localPath = "/tmp/legacy.jpg",
-            remoteFileId = "7",
+            remoteUniqueId = "7",
             tdlibFileId = 0,
             mimeType = "image/jpeg",
             byteCount = 2_048,
@@ -124,7 +130,7 @@ class MediaItemEntityTest {
         )
         val indexed = legacy.copy(
             localPath = null,
-            remoteFileId = "unique-7",
+            remoteUniqueId = "unique-7",
             tdlibFileId = 7,
             downloadState = DownloadState.NOT_DOWNLOADED,
         )
@@ -133,7 +139,7 @@ class MediaItemEntityTest {
 
         assertNull(merged.localPath)
         assertEquals(DownloadState.NOT_DOWNLOADED, merged.downloadState)
-        assertEquals("unique-7", merged.remoteFileId)
+        assertEquals("unique-7", merged.remoteUniqueId)
         assertEquals(7, merged.tdlibFileId)
     }
 
@@ -147,7 +153,7 @@ class MediaItemEntityTest {
             width = 100,
             height = 100,
             localPath = "/tmp/legacy.jpg",
-            remoteFileId = "7",
+            remoteUniqueId = "7",
             tdlibFileId = 0,
             mimeType = "image/jpeg",
             byteCount = 100L,
@@ -164,7 +170,7 @@ class MediaItemEntityTest {
         assertEquals(DownloadState.DOWNLOADED, preserved.downloadState)
 
         val nativeOnly = legacy.copy(
-            remoteFileId = "",
+            remoteUniqueId = "",
             tdlibFileId = 7,
             localPath = null,
             downloadState = DownloadState.NOT_DOWNLOADED,
@@ -172,12 +178,12 @@ class MediaItemEntityTest {
         assertNull(nativeOnly.withPreservedDownload(legacy).localPath)
 
         val blankRemote = legacy.copy(
-            remoteFileId = "",
+            remoteUniqueId = "",
             tdlibFileId = 7,
             localPath = null,
             downloadState = DownloadState.NOT_DOWNLOADED,
         )
-        val previousBlankRemote = legacy.copy(remoteFileId = "")
+        val previousBlankRemote = legacy.copy(remoteUniqueId = "")
         assertNull(blankRemote.withPreservedDownload(previousBlankRemote).localPath)
     }
 
@@ -191,7 +197,7 @@ class MediaItemEntityTest {
             width = 1080,
             height = 1920,
             localPath = "/tmp/old.jpg",
-            remoteFileId = "unique-old",
+            remoteUniqueId = "unique-old",
             tdlibFileId = 7,
             mimeType = "image/jpeg",
             byteCount = 2_048,
@@ -205,7 +211,7 @@ class MediaItemEntityTest {
         )
         val incoming = previous.copy(
             localPath = null,
-            remoteFileId = "unique-new",
+            remoteUniqueId = "unique-new",
             tdlibFileId = 8,
             downloadState = DownloadState.NOT_DOWNLOADED,
             fileName = "",
@@ -236,7 +242,7 @@ class MediaItemEntityTest {
             width = 1080,
             height = 1920,
             localPath = "/tmp/photo.jpg",
-            remoteFileId = "unique-7",
+            remoteUniqueId = "unique-7",
             tdlibFileId = 7,
             mimeType = "image/jpeg",
             byteCount = 2_048,
@@ -268,6 +274,47 @@ class MediaItemEntityTest {
     }
 
     @Test
+    fun `verified sync backfills remote id and rejects a changed remote id`() {
+        val previous = MediaItemEntity(
+            id = "-100123:42",
+            chatId = -100123,
+            messageId = 42,
+            takenAt = 1_000L,
+            width = 100,
+            height = 100,
+            localPath = "/tmp/photo.jpg",
+            remoteUniqueId = "unique-7",
+            remoteFileId = "",
+            tdlibFileId = 7,
+            mimeType = "image/jpeg",
+            byteCount = 100L,
+            kind = MediaKind.PHOTO,
+            downloadState = DownloadState.DOWNLOADED,
+        )
+        val incoming = previous.copy(
+            remoteFileId = "remote-7",
+            tdlibFileId = 70,
+            localPath = null,
+            downloadState = DownloadState.NOT_DOWNLOADED,
+        )
+
+        val backfilled = incoming.withPreservedDownload(previous)
+        assertEquals("remote-7", backfilled.remoteFileId)
+        assertEquals("/tmp/photo.jpg", backfilled.localPath)
+
+        val known = previous.copy(remoteFileId = "remote-old")
+        val changed = known.copy(
+            remoteFileId = "remote-new",
+            tdlibFileId = 71,
+            localPath = null,
+            downloadState = DownloadState.NOT_DOWNLOADED,
+        )
+        val error = runCatching { changed.withPreservedDownload(known) }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertEquals("remote-old", known.remoteFileId)
+    }
+
+    @Test
     fun `enum converters round trip`() {
         val converters = MediaTypeConverters()
 
@@ -293,14 +340,14 @@ class MediaItemEntityTest {
             width = 100,
             height = 100,
             localPath = "/tmp/photo.jpg",
-            remoteFileId = "unique-7",
+            remoteUniqueId = "unique-7",
             tdlibFileId = 7,
             mimeType = "image/jpeg",
             byteCount = 100L,
             kind = MediaKind.PHOTO,
             downloadState = DownloadState.FAILED,
             thumbnailPath = "/tmp/thumb.jpg",
-            thumbnailRemoteFileId = "thumb-7",
+            thumbnailRemoteUniqueId = "thumb-7",
             thumbnailFileId = 6,
             thumbnailDownloadState = DownloadState.FAILED,
             isFavorite = true,
@@ -340,22 +387,22 @@ class MediaItemEntityTest {
             width = 100,
             height = 100,
             localPath = "/tmp/old-full.jpg",
-            remoteFileId = "old-full",
+            remoteUniqueId = "old-full",
             tdlibFileId = 7,
             mimeType = "image/jpeg",
             byteCount = 100L,
             kind = MediaKind.PHOTO,
             downloadState = DownloadState.DOWNLOADED,
             thumbnailPath = "/tmp/old-thumb.jpg",
-            thumbnailRemoteFileId = "old-thumb",
+            thumbnailRemoteUniqueId = "old-thumb",
             thumbnailFileId = 6,
             thumbnailDownloadState = DownloadState.DOWNLOADED,
         )
         val incoming = previous.copy(
-            remoteFileId = "new-full",
+            remoteUniqueId = "new-full",
             localPath = null,
             downloadState = DownloadState.NOT_DOWNLOADED,
-            thumbnailRemoteFileId = "new-thumb",
+            thumbnailRemoteUniqueId = "new-thumb",
             thumbnailPath = null,
             thumbnailDownloadState = DownloadState.NOT_DOWNLOADED,
         )
@@ -366,7 +413,7 @@ class MediaItemEntityTest {
         assertNull(merged.thumbnailPath)
 
         val omittedFull = previous.copy(
-            remoteFileId = "",
+            remoteUniqueId = "",
             tdlibFileId = 0,
             localPath = null,
             downloadState = DownloadState.NOT_DOWNLOADED,
@@ -376,12 +423,12 @@ class MediaItemEntityTest {
             preserveMissingIdentity = false,
         )
         assertEquals(0, withoutFull.tdlibFileId)
-        assertEquals("", withoutFull.remoteFileId)
+        assertEquals("", withoutFull.remoteUniqueId)
         assertNull(withoutFull.localPath)
         assertEquals(DownloadState.NOT_DOWNLOADED, withoutFull.downloadState)
 
         val missingRemote = previous.copy(
-            remoteFileId = "",
+            remoteUniqueId = "",
             localPath = null,
             downloadState = DownloadState.NOT_DOWNLOADED,
         )
@@ -394,7 +441,7 @@ class MediaItemEntityTest {
 
         val omittedThumbnail = previous.copy(
             thumbnailFileId = 0,
-            thumbnailRemoteFileId = "",
+            thumbnailRemoteUniqueId = "",
             thumbnailPath = null,
             thumbnailDownloadState = DownloadState.NOT_DOWNLOADED,
         )
@@ -403,7 +450,7 @@ class MediaItemEntityTest {
             preserveMissingIdentity = false,
         )
         assertEquals(0, withoutThumbnail.thumbnailFileId)
-        assertEquals("", withoutThumbnail.thumbnailRemoteFileId)
+        assertEquals("", withoutThumbnail.thumbnailRemoteUniqueId)
         assertNull(withoutThumbnail.thumbnailPath)
     }
 
@@ -417,7 +464,7 @@ class MediaItemEntityTest {
             width = 100,
             height = 100,
             localPath = "/tmp/photo.jpg",
-            remoteFileId = "unique-7",
+            remoteUniqueId = "unique-7",
             tdlibFileId = 7,
             mimeType = "image/jpeg",
             byteCount = 100L,
@@ -425,7 +472,7 @@ class MediaItemEntityTest {
             downloadState = DownloadState.DOWNLOADED,
         )
         val incoming = previous.copy(
-            remoteFileId = "",
+            remoteUniqueId = "",
             localPath = null,
             downloadState = DownloadState.NOT_DOWNLOADED,
         )
@@ -433,7 +480,7 @@ class MediaItemEntityTest {
         val merged = incoming.withPreservedDownload(previous)
 
         assertNull(merged.localPath)
-        assertEquals("", merged.remoteFileId)
+        assertEquals("", merged.remoteUniqueId)
         assertEquals(DownloadState.NOT_DOWNLOADED, merged.downloadState)
     }
 
@@ -447,7 +494,7 @@ class MediaItemEntityTest {
             width = 100,
             height = 100,
             localPath = "/tmp/legacy.jpg",
-            remoteFileId = "7",
+            remoteUniqueId = "7",
             tdlibFileId = 0,
             mimeType = "image/jpeg",
             byteCount = 100L,
@@ -455,7 +502,7 @@ class MediaItemEntityTest {
             downloadState = DownloadState.DOWNLOADED,
         )
         val replacement = legacy.copy(
-            remoteFileId = "unique-8",
+            remoteUniqueId = "unique-8",
             tdlibFileId = 8,
             localPath = null,
             downloadState = DownloadState.NOT_DOWNLOADED,
@@ -466,11 +513,39 @@ class MediaItemEntityTest {
         assertNull(merged.localPath)
         assertEquals(DownloadState.NOT_DOWNLOADED, merged.downloadState)
         assertEquals(8, merged.tdlibFileId)
-        assertEquals("unique-8", merged.remoteFileId)
+        assertEquals("unique-8", merged.remoteUniqueId)
     }
 
     @Test
-    fun `numeric remote ids require a verified persistent native identity`() {
+    fun `numeric looking unique ids remain opaque matching keys`() {
+        val previous = MediaItemEntity(
+            id = "-100123:42",
+            chatId = -100123,
+            messageId = 42,
+            takenAt = 1_000L,
+            width = 100,
+            height = 100,
+            localPath = "/tmp/photo.jpg",
+            remoteUniqueId = "7",
+            tdlibFileId = 7,
+            mimeType = "image/jpeg",
+            byteCount = 100L,
+            kind = MediaKind.PHOTO,
+            downloadState = DownloadState.DOWNLOADED,
+        )
+        val refreshed = previous.copy(
+            tdlibFileId = 70,
+            localPath = null,
+            downloadState = DownloadState.NOT_DOWNLOADED,
+        )
+        assertEquals("/tmp/photo.jpg", refreshed.withPreservedDownload(previous).localPath)
+
+        val changed = refreshed.copy(remoteUniqueId = "different-unique", tdlibFileId = 71)
+        assertNull(changed.withPreservedDownload(previous).localPath)
+    }
+
+    @Test
+    fun `legacy numeric value cannot revive bytes for a verified same-digit identity`() {
         val legacy = MediaItemEntity(
             id = "-100123:42",
             chatId = -100123,
@@ -479,30 +554,26 @@ class MediaItemEntityTest {
             width = 100,
             height = 100,
             localPath = "/tmp/legacy.jpg",
-            remoteFileId = "7",
+            remoteUniqueId = "7",
+            remoteFileId = "",
             tdlibFileId = 0,
             mimeType = "image/jpeg",
             byteCount = 100L,
             kind = MediaKind.PHOTO,
             downloadState = DownloadState.DOWNLOADED,
         )
-        val sameNativeButNotVerified = legacy.copy(
+        val verified = legacy.copy(
+            remoteFileId = "remote-7",
             tdlibFileId = 7,
             localPath = null,
             downloadState = DownloadState.NOT_DOWNLOADED,
         )
-        assertNull(sameNativeButNotVerified.withPreservedDownload(legacy).localPath)
 
-        val persistent = legacy.copy(
-            tdlibFileId = 7,
-            localPath = "/tmp/photo.jpg",
-        )
-        val refreshed = persistent.copy(
-            tdlibFileId = 70,
-            localPath = null,
-            downloadState = DownloadState.NOT_DOWNLOADED,
-        )
-        assertEquals("/tmp/photo.jpg", refreshed.withPreservedDownload(persistent).localPath)
+        val merged = verified.withPreservedDownload(legacy)
+
+        assertNull(merged.localPath)
+        assertEquals(DownloadState.NOT_DOWNLOADED, merged.downloadState)
+        assertEquals("remote-7", merged.remoteFileId)
     }
 
     @Test
@@ -515,7 +586,7 @@ class MediaItemEntityTest {
             width = 100,
             height = 100,
             localPath = "/tmp/photo.jpg",
-            remoteFileId = "unique-7",
+            remoteUniqueId = "unique-7",
             tdlibFileId = 7,
             mimeType = "image/jpeg",
             byteCount = 100L,
@@ -533,5 +604,41 @@ class MediaItemEntityTest {
         assertEquals(70, merged.tdlibFileId)
         assertEquals("/tmp/photo.jpg", merged.localPath)
         assertEquals(DownloadState.DOWNLOADED, merged.downloadState)
+    }
+
+    @Test
+    fun `local and portable writes reject channel shaped rows`() {
+        val local = MediaItemEntity(
+            id = "local:1",
+            chatId = -100123,
+            messageId = -1L,
+            takenAt = 1_000L,
+            width = 100,
+            height = 100,
+            localPath = "/tmp/edited.jpg",
+            remoteUniqueId = "",
+            tdlibFileId = 0,
+            mimeType = "image/jpeg",
+            byteCount = 100L,
+            kind = MediaKind.PHOTO,
+            downloadState = DownloadState.DOWNLOADED,
+            isLocalCopy = true,
+        )
+        local.requireLocalCopyShape()
+        val portable = local.copy(id = "portable:1", chatId = 0L, messageId = -2L)
+        portable.requirePortableRestoreShape()
+
+        assertTrue(
+            runCatching { local.copy(messageId = 1_048_576L).requireLocalCopyShape() }
+                .exceptionOrNull() is IllegalArgumentException,
+        )
+        assertTrue(
+            runCatching { portable.copy(chatId = -100123).requirePortableRestoreShape() }
+                .exceptionOrNull() is IllegalArgumentException,
+        )
+        assertTrue(
+            runCatching { portable.copy(tdlibFileId = 7).requirePortableRestoreShape() }
+                .exceptionOrNull() is IllegalArgumentException,
+        )
     }
 }

@@ -21,7 +21,7 @@ data class MediaItem(
     val height: Int,
     val localPath: String?,
     /** TDLib remote.unique_id; it is a string and can differ from the native file.id. */
-    val remoteFileId: String,
+    val remoteUniqueId: String,
     /** TDLib's process-local file.id, used to correlate updateFile and downloads. */
     val tdlibFileId: Int,
     val mimeType: String,
@@ -37,7 +37,7 @@ data class MediaItem(
     val minithumbnailWidth: Int = 0,
     val minithumbnailHeight: Int = 0,
     val thumbnailPath: String? = null,
-    val thumbnailRemoteFileId: String = "",
+    val thumbnailRemoteUniqueId: String = "",
     val thumbnailFileId: Int = 0,
     val thumbnailWidth: Int = 0,
     val thumbnailHeight: Int = 0,
@@ -63,6 +63,10 @@ data class MediaItem(
     val smartError: String = "",
     /** Zero is visible; a future value hides the item until that epoch millisecond. */
     val capsuleUntil: Long = 0L,
+    /** TDLib remote.id; this opaque string is the identifier accepted by getRemoteFile. */
+    val remoteFileId: String = "",
+    /** TDLib remote.id for the thumbnail variant. */
+    val thumbnailRemoteFileId: String = "",
 )
 
 data class TimelineMetadata(
@@ -71,12 +75,14 @@ data class TimelineMetadata(
     val takenAt: Long,
     val localPath: String? = null,
     val downloadState: DownloadState = DownloadState.NOT_DOWNLOADED,
-    val remoteFileId: String = "",
+    val remoteUniqueId: String = "",
     val tdlibFileId: Int = 0,
     val thumbnailPath: String? = null,
-    val thumbnailRemoteFileId: String = "",
+    val thumbnailRemoteUniqueId: String = "",
     val thumbnailFileId: Int = 0,
     val thumbnailDownloadState: DownloadState = DownloadState.NOT_DOWNLOADED,
     val minithumbnail: String = "",
     val kind: MediaKind = MediaKind.PHOTO,
+    val remoteFileId: String = "",
+    val thumbnailRemoteFileId: String = "",
 )

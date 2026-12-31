@@ -7,8 +7,9 @@ import androidx.room.PrimaryKey
 import com.mygallery.core.domain.DownloadState
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.MediaKind
-import com.mygallery.core.tdlib.isLegacyNumericRemoteFileIdentity
-import com.mygallery.core.tdlib.isPersistentRemoteFileIdentity
+import com.mygallery.core.tdlib.isLegacyNumericRemoteUniqueIdentity
+import com.mygallery.core.tdlib.isValidRemoteId
+import com.mygallery.core.tdlib.isValidRemoteUniqueId
 
 @Entity(
     tableName = "media_items",
@@ -16,8 +17,10 @@ import com.mygallery.core.tdlib.isPersistentRemoteFileIdentity
         Index(value = ["taken_at"]),
         Index(value = ["chat_id", "message_id"], unique = true),
         Index(value = ["remote_file_id"]),
+        Index(value = ["remote_id"]),
         Index(value = ["thumbnail_file_id"]),
         Index(value = ["thumbnail_remote_file_id"]),
+        Index(value = ["thumbnail_remote_id"]),
         Index(value = ["album_id"]),
     ],
 )
@@ -29,7 +32,7 @@ data class MediaItemEntity(
     val width: Int,
     val height: Int,
     @ColumnInfo(name = "local_path") val localPath: String?,
-    @ColumnInfo(name = "remote_file_id") val remoteFileId: String,
+    @ColumnInfo(name = "remote_file_id") val remoteUniqueId: String,
     @ColumnInfo(name = "tdlib_file_id") val tdlibFileId: Int,
     @ColumnInfo(name = "mime_type") val mimeType: String,
     @ColumnInfo(name = "byte_count") val byteCount: Long,
@@ -43,7 +46,7 @@ data class MediaItemEntity(
     @ColumnInfo(name = "minithumbnail_height", defaultValue = "0") val minithumbnailHeight: Int = 0,
     @ColumnInfo(name = "thumbnail_path") val thumbnailPath: String? = null,
     @ColumnInfo(name = "thumbnail_remote_file_id", defaultValue = "''")
-    val thumbnailRemoteFileId: String = "",
+    val thumbnailRemoteUniqueId: String = "",
     @ColumnInfo(name = "thumbnail_file_id", defaultValue = "0") val thumbnailFileId: Int = 0,
     @ColumnInfo(name = "thumbnail_width", defaultValue = "0") val thumbnailWidth: Int = 0,
     @ColumnInfo(name = "thumbnail_height", defaultValue = "0") val thumbnailHeight: Int = 0,
@@ -66,12 +69,17 @@ data class MediaItemEntity(
     val smartNextAttemptAt: Long = 0L,
     @ColumnInfo(name = "smart_error", defaultValue = "''") val smartError: String = "",
     @ColumnInfo(name = "capsule_until", defaultValue = "0") val capsuleUntil: Long = 0L,
+    /** TDLib remote.id; blank until a verified sync supplies it. */
+    @ColumnInfo(name = "remote_id", defaultValue = "''") val remoteFileId: String = "",
+    @ColumnInfo(name = "thumbnail_remote_id", defaultValue = "''")
+    val thumbnailRemoteFileId: String = "",
 )
 
 /** One verified full or thumbnail download update, keyed by stable row and remote identity. */
 data class MediaDownloadUpdate(
     val itemId: String,
-    val remoteFileId: String,
+    val remoteUniqueId: String,
+    val remoteFileId: String = "",
     val fileId: Int,
     val path: String?,
     val state: DownloadState,
@@ -87,6 +95,7 @@ fun MediaItemEntity.toMediaItem(): MediaItem = MediaItem(
     width = width,
     height = height,
     localPath = localPath,
+    remoteUniqueId = remoteUniqueId,
     remoteFileId = remoteFileId,
     tdlibFileId = tdlibFileId,
     mimeType = mimeType,
@@ -100,6 +109,7 @@ fun MediaItemEntity.toMediaItem(): MediaItem = MediaItem(
     minithumbnailWidth = minithumbnailWidth,
     minithumbnailHeight = minithumbnailHeight,
     thumbnailPath = thumbnailPath,
+    thumbnailRemoteUniqueId = thumbnailRemoteUniqueId,
     thumbnailRemoteFileId = thumbnailRemoteFileId,
     thumbnailFileId = thumbnailFileId,
     thumbnailWidth = thumbnailWidth,
@@ -143,6 +153,7 @@ fun MediaItem.toEntity(): MediaItemEntity = MediaItemEntity(
     width = width,
     height = height,
     localPath = localPath,
+    remoteUniqueId = remoteUniqueId,
     remoteFileId = remoteFileId,
     tdlibFileId = tdlibFileId,
     mimeType = mimeType,
@@ -156,6 +167,7 @@ fun MediaItem.toEntity(): MediaItemEntity = MediaItemEntity(
     minithumbnailWidth = minithumbnailWidth,
     minithumbnailHeight = minithumbnailHeight,
     thumbnailPath = thumbnailPath,
+    thumbnailRemoteUniqueId = thumbnailRemoteUniqueId,
     thumbnailRemoteFileId = thumbnailRemoteFileId,
     thumbnailFileId = thumbnailFileId,
     thumbnailWidth = thumbnailWidth,
@@ -187,24 +199,30 @@ internal fun MediaItemEntity?.matchesExpectedRowSnapshot(
     expectedRowMissing: Boolean,
     expectedRowItemId: String?,
     expectedRowFullFileId: Int?,
-    expectedRowFullRemoteFileId: String?,
+    expectedRowFullRemoteUniqueId: String?,
     expectedRowThumbnailFileId: Int?,
+    expectedRowThumbnailRemoteUniqueId: String?,
+    expectedRowFullRemoteFileId: String?,
     expectedRowThumbnailRemoteFileId: String?,
     expectedRowSnapshot: MediaItemEntity? = null,
 ): Boolean {
     if (expectedRowSnapshot != null) return this == expectedRowSnapshot
     if (expectedRowMissing) {
         return this == null && expectedRowItemId == null && expectedRowFullFileId == null &&
-            expectedRowFullRemoteFileId == null && expectedRowThumbnailFileId == null &&
+            expectedRowFullRemoteUniqueId == null && expectedRowThumbnailFileId == null &&
+            expectedRowThumbnailRemoteUniqueId == null && expectedRowFullRemoteFileId == null &&
             expectedRowThumbnailRemoteFileId == null
     }
     if (this == null || expectedRowItemId == null || expectedRowFullFileId == null ||
-        expectedRowFullRemoteFileId == null || expectedRowThumbnailFileId == null ||
+        expectedRowFullRemoteUniqueId == null || expectedRowThumbnailFileId == null ||
+        expectedRowThumbnailRemoteUniqueId == null || expectedRowFullRemoteFileId == null ||
         expectedRowThumbnailRemoteFileId == null
     ) return false
     return id == expectedRowItemId && tdlibFileId == expectedRowFullFileId &&
+        remoteUniqueId == expectedRowFullRemoteUniqueId &&
         remoteFileId == expectedRowFullRemoteFileId &&
         thumbnailFileId == expectedRowThumbnailFileId &&
+        thumbnailRemoteUniqueId == expectedRowThumbnailRemoteUniqueId &&
         thumbnailRemoteFileId == expectedRowThumbnailRemoteFileId
 }
 
@@ -216,71 +234,114 @@ internal fun MediaItemEntity.withPreservedDownload(
 ): MediaItemEntity {
     if (previous == null) return this
     val hasIncomingFullIdentity = tdlibFileId != 0 || remoteFileId.isNotEmpty() ||
-        !preserveMissingIdentity
+        remoteUniqueId.isNotEmpty() || !preserveMissingIdentity
     val effectiveFullFileId = if (hasIncomingFullIdentity) tdlibFileId else previous.tdlibFileId
     val effectiveRemoteFileId = if (hasIncomingFullIdentity) remoteFileId else previous.remoteFileId
-    fun persistentRemote(nativeFileId: Int, remoteFileId: String): Boolean =
-        isPersistentRemoteFileIdentity(nativeFileId, remoteFileId)
+    val effectiveRemoteUniqueId = if (hasIncomingFullIdentity) {
+        remoteUniqueId
+    } else {
+        previous.remoteUniqueId
+    }
 
+    fun rejectChangedRemoteId(previousRemoteFileId: String, incomingRemoteFileId: String, variant: String) {
+        if (previousRemoteFileId.isNotEmpty() && incomingRemoteFileId.isNotEmpty() &&
+            previousRemoteFileId != incomingRemoteFileId
+        ) {
+            throw IllegalArgumentException(
+                "The verified $variant remote.id changed; the cached row was not changed.",
+            )
+        }
+    }
+
+    /** unique_id is the stable join key; the process-local native ID is deliberately not used. */
     fun sameRemoteIdentity(
         previousNativeFileId: Int,
         previousRemoteFileId: String,
+        previousRemoteUniqueId: String,
         incomingNativeFileId: Int,
         incomingRemoteFileId: String,
+        incomingRemoteUniqueId: String,
     ): Boolean {
-        if (previousRemoteFileId.isEmpty() || incomingRemoteFileId.isEmpty()) return false
-        if (previousRemoteFileId == incomingRemoteFileId &&
-            persistentRemote(previousNativeFileId, previousRemoteFileId) &&
-            persistentRemote(incomingNativeFileId, incomingRemoteFileId)
-        ) return true
-        // Only an exact v1-to-v1 numeric identity is compatible without a persistent remote ID.
-        // A native file ID is process-local and must never be used to join two different remotes.
-        return preserveMissingIdentity &&
-            isLegacyNumericRemoteFileIdentity(previousNativeFileId, previousRemoteFileId) &&
-            isLegacyNumericRemoteFileIdentity(incomingNativeFileId, incomingRemoteFileId) &&
-            previousRemoteFileId == incomingRemoteFileId
+        val previousLegacy = previousRemoteFileId.isEmpty() &&
+            isLegacyNumericRemoteUniqueIdentity(previousNativeFileId, previousRemoteUniqueId)
+        val incomingLegacy = incomingRemoteFileId.isEmpty() &&
+            isLegacyNumericRemoteUniqueIdentity(incomingNativeFileId, incomingRemoteUniqueId)
+        if (previousLegacy || incomingLegacy) {
+            // Only an exact old-shape metadata refresh may retain old bytes. A verified identity
+            // with the same digits is not proof that the v1 numeric value was a unique_id.
+            return previousLegacy && incomingLegacy &&
+                previousRemoteUniqueId == incomingRemoteUniqueId
+        }
+        if (!isValidRemoteUniqueId(previousRemoteUniqueId) ||
+            !isValidRemoteUniqueId(incomingRemoteUniqueId) ||
+            previousRemoteUniqueId != incomingRemoteUniqueId
+        ) return false
+        if (previousRemoteFileId.isNotEmpty() && !isValidRemoteId(previousRemoteFileId) ||
+            incomingRemoteFileId.isNotEmpty() && !isValidRemoteId(incomingRemoteFileId)
+        ) return false
+        // A verified sync may fill a blank remote.id. Once known, it must not silently change or
+        // disappear; the unique ID alone must never authorize a different download target.
+        return previousRemoteFileId.isEmpty() || incomingRemoteFileId == previousRemoteFileId
     }
 
+    if (hasIncomingFullIdentity) {
+        rejectChangedRemoteId(previous.remoteFileId, effectiveRemoteFileId, "full-file")
+    }
     val sameFullFile = when {
-        // An entirely omitted identity is metadata-only in the compatibility merge. Strict
-        // refresh callers disable this branch and therefore cannot revive a stale path.
         !hasIncomingFullIdentity -> true
         sameRemoteIdentity(
             previous.tdlibFileId,
             previous.remoteFileId,
+            previous.remoteUniqueId,
             effectiveFullFileId,
             effectiveRemoteFileId,
+            effectiveRemoteUniqueId,
         ) -> true
         else -> false
     }
     val fullFileChanged = hasIncomingFullIdentity && !sameFullFile
     val resetSmartIndex = fullFileChanged
     val hasIncomingThumbnailIdentity = thumbnailFileId != 0 || thumbnailRemoteFileId.isNotEmpty() ||
-        !preserveMissingIdentity
+        thumbnailRemoteUniqueId.isNotEmpty() || !preserveMissingIdentity
     val effectiveThumbnailFileId = if (hasIncomingThumbnailIdentity || fullFileChanged) {
         thumbnailFileId
     } else {
         previous.thumbnailFileId
     }
-    val effectiveThumbnailRemoteId = if (hasIncomingThumbnailIdentity || fullFileChanged) {
+    val effectiveThumbnailRemoteFileId = if (hasIncomingThumbnailIdentity || fullFileChanged) {
         thumbnailRemoteFileId
     } else {
         previous.thumbnailRemoteFileId
     }
+    val effectiveThumbnailRemoteUniqueId = if (hasIncomingThumbnailIdentity || fullFileChanged) {
+        thumbnailRemoteUniqueId
+    } else {
+        previous.thumbnailRemoteUniqueId
+    }
     val thumbnailIdentityRequired = hasIncomingThumbnailIdentity || fullFileChanged
+    if (thumbnailIdentityRequired) {
+        rejectChangedRemoteId(
+            previous.thumbnailRemoteFileId,
+            effectiveThumbnailRemoteFileId,
+            "thumbnail",
+        )
+    }
     val sameThumbnail = when {
         !thumbnailIdentityRequired -> true
         sameRemoteIdentity(
             previous.thumbnailFileId,
             previous.thumbnailRemoteFileId,
+            previous.thumbnailRemoteUniqueId,
             effectiveThumbnailFileId,
-            effectiveThumbnailRemoteId,
+            effectiveThumbnailRemoteFileId,
+            effectiveThumbnailRemoteUniqueId,
         ) -> true
         else -> false
     }
 
     return copy(
         tdlibFileId = effectiveFullFileId,
+        remoteUniqueId = effectiveRemoteUniqueId,
         remoteFileId = effectiveRemoteFileId,
         localPath = if (sameFullFile && localPath == null) previous.localPath else localPath,
         downloadState = when {
@@ -322,7 +383,8 @@ internal fun MediaItemEntity.withPreservedDownload(
             previous.thumbnailHeight
         },
         thumbnailFileId = effectiveThumbnailFileId,
-        thumbnailRemoteFileId = effectiveThumbnailRemoteId,
+        thumbnailRemoteUniqueId = effectiveThumbnailRemoteUniqueId,
+        thumbnailRemoteFileId = effectiveThumbnailRemoteFileId,
         fileName = if (resetSmartIndex) fileName else fileName.ifEmpty { previous.fileName },
         // Library decisions and on-device indexes belong to the local user, not TDLib updates.
         // Native album membership comes from TDLib; retain it only when a refresh omits it.

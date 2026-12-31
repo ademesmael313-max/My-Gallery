@@ -452,6 +452,30 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
 }
 
 /** Adds the legacy duplicate recovery table to databases which started at v2 or later. */
+/** Separates TDLib remote.id download identifiers from the existing unique_id matching keys. */
+val MIGRATION_10_11 = object : Migration(10, 11) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        // v10 remote_file_id values are unique_id values. Do not copy them into remote_id:
+        // getRemoteFile requires RemoteFile.id, and sync will fill the new columns explicitly.
+        database.execSQL(
+            "ALTER TABLE `media_items` ADD COLUMN `remote_id` TEXT NOT NULL DEFAULT ''",
+        )
+        database.execSQL(
+            "ALTER TABLE `media_items` ADD COLUMN `thumbnail_remote_id` TEXT NOT NULL DEFAULT ''",
+        )
+        database.execSQL(
+            "CREATE INDEX `index_media_items_remote_id` ON `media_items` (`remote_id`)",
+        )
+        database.execSQL(
+            "CREATE INDEX `index_media_items_thumbnail_remote_id` " +
+                "ON `media_items` (`thumbnail_remote_id`)",
+        )
+        database.execSQL(
+            "ALTER TABLE `backup_items` ADD COLUMN `remote_id` TEXT NOT NULL DEFAULT ''",
+        )
+    }
+}
+
 val MIGRATION_9_10 = object : Migration(9, 10) {
     override fun migrate(database: SupportSQLiteDatabase) {
         database.execSQL(

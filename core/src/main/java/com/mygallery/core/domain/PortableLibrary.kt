@@ -1,5 +1,7 @@
 package com.mygallery.core.domain
 
+import com.mygallery.core.tdlib.isValidRemoteId
+import com.mygallery.core.tdlib.isValidRemoteUniqueId
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -42,6 +44,7 @@ private data class ParsedPortableManifest(
     val createdAt: Long,
     val items: List<PendingPortableMedia>,
     val albums: List<GalleryAlbum>,
+    val version: Int,
 )
 
 /**
@@ -55,7 +58,8 @@ object PortableArchiveCodec {
     const val DEFAULT_MAX_UNCOMPRESSED_BYTES: Long = 512L * 1024L * 1024L
 
     private const val MAGIC = 0x4d594731 // MYG1
-    private const val VERSION = 1
+    private const val LEGACY_VERSION = 1
+    private const val VERSION = 2
     private const val MAX_MANIFEST_BYTES = 16L * 1024L * 1024L
     private const val MAX_STRING_BYTES = 1024L * 1024L
     private const val MAX_ITEMS = 5_000
@@ -94,6 +98,7 @@ object PortableArchiveCodec {
             require(!media.item.isLocked && media.item.trashedAt == 0L) {
                 "Locked or trashed photos cannot be exported."
             }
+            validatePortableIdentities(media.item, VERSION)
         }
         validateAlbumReferences(archive.items.map { it.item.id }, archive.albums)
         val manifest = manifestBytes(archive)
@@ -162,7 +167,7 @@ object PortableArchiveCodec {
                 }
                 // Authenticate the manifest's original byte counts before normalizing them to
                 // the actual entry sizes for the caller.
-                require(archiveId(verifiedItems, parsed.albums) == parsed.archiveId) {
+                require(archiveIdForVersion(verifiedItems, parsed.albums, parsed.version) == parsed.archiveId) {
                     "Portable archive ID does not match its contents."
                 }
                 // Keep the manifest's byte count (zero is allowed for an unknown source size)
@@ -225,10 +230,19 @@ object PortableArchiveCodec {
     }
 
     /** Content-addressed identity makes repeated exports of the same library idempotent. */
-    fun archiveId(items: List<PortableMedia>, albums: List<GalleryAlbum>): String {
+    fun archiveId(items: List<PortableMedia>, albums: List<GalleryAlbum>): String =
+        archiveIdForVersion(items, albums, VERSION)
+
+    /** V1 archives did not authenticate remote identifiers; retain their original digest. */
+    private fun archiveIdForVersion(
+        items: List<PortableMedia>,
+        albums: List<GalleryAlbum>,
+        version: Int,
+    ): String {
         require(items.map { it.item.id }.distinct().size == items.size)
+        require(version == LEGACY_VERSION || version == VERSION)
         val digest = MessageDigest.getInstance("SHA-256")
-        digestString(digest, "MY_GALLERY_PORTABLE_V1")
+        digestString(digest, if (version == VERSION) "MY_GALLERY_PORTABLE_V2" else "MY_GALLERY_PORTABLE_V1")
         items.sortedBy { it.item.id }.forEach { media ->
             val item = media.item
             digestString(digest, item.id)
@@ -242,6 +256,14 @@ object PortableArchiveCodec {
             digestLong(digest, item.editDate)
             digestLong(digest, item.capsuleUntil)
             digestLong(digest, item.byteCount)
+            if (version == VERSION) {
+                // V2 authenticates both identities so a tampered manifest cannot select a new
+                // download target without changing the archive ID.
+                digestString(digest, item.remoteUniqueId)
+                digestString(digest, item.remoteFileId)
+                digestString(digest, item.thumbnailRemoteUniqueId)
+                digestString(digest, item.thumbnailRemoteFileId)
+            }
             digestInt(digest, item.width)
             digestInt(digest, item.height)
             digest.update((if (item.isFavorite) 1 else 0).toByte())
@@ -291,7 +313,10 @@ object PortableArchiveCodec {
                 output.writeLong(item.takenAt)
                 output.writeInt(item.width)
                 output.writeInt(item.height)
+                writeString(output, item.remoteUniqueId)
                 writeString(output, item.remoteFileId)
+                writeString(output, item.thumbnailRemoteUniqueId)
+                writeString(output, item.thumbnailRemoteFileId)
                 writeString(output, item.mimeType)
                 output.writeLong(item.byteCount)
                 writeString(output, item.kind.name)
@@ -324,7 +349,9 @@ object PortableArchiveCodec {
     private fun parseManifest(bytes: ByteArray): ParsedPortableManifest {
         try {
             val input = DataInputStream(ByteArrayInputStream(bytes))
-            require(input.readInt() == MAGIC && input.readInt() == VERSION) {
+            require(input.readInt() == MAGIC) { "Unsupported portable archive magic." }
+            val version = input.readInt()
+            require(version == LEGACY_VERSION || version == VERSION) {
                 "Unsupported portable archive version."
             }
             val archiveId = readString(input)
@@ -342,7 +369,20 @@ object PortableArchiveCodec {
                 val width = input.readInt()
                 val height = input.readInt()
                 require(width >= 0 && height >= 0)
-                val remoteFileId = readString(input)
+                val remoteUniqueId = readString(input)
+                val remoteFileId: String
+                val thumbnailRemoteUniqueId: String
+                val thumbnailRemoteFileId: String
+                if (version == VERSION) {
+                    remoteFileId = readString(input)
+                    thumbnailRemoteUniqueId = readString(input)
+                    thumbnailRemoteFileId = readString(input)
+                } else {
+                    // V1 stored only unique_id at this position and had no thumbnail identity.
+                    remoteFileId = ""
+                    thumbnailRemoteUniqueId = ""
+                    thumbnailRemoteFileId = ""
+                }
                 val mimeType = readString(input)
                 val byteCount = input.readLong()
                 require(byteCount >= 0L)
@@ -375,6 +415,7 @@ object PortableArchiveCodec {
                     width = width,
                     height = height,
                     localPath = null,
+                    remoteUniqueId = remoteUniqueId,
                     remoteFileId = remoteFileId,
                     tdlibFileId = 0,
                     mimeType = mimeType,
@@ -384,6 +425,8 @@ object PortableArchiveCodec {
                     caption = caption,
                     albumId = albumId,
                     editDate = editDate,
+                    thumbnailRemoteUniqueId = thumbnailRemoteUniqueId,
+                    thumbnailRemoteFileId = thumbnailRemoteFileId,
                     minithumbnail = mini,
                     minithumbnailWidth = miniWidth,
                     minithumbnailHeight = miniHeight,
@@ -394,6 +437,7 @@ object PortableArchiveCodec {
                     smartLabels = labels.split('\n').filter { it.isNotEmpty() },
                     smartText = smartText,
                 )
+                validatePortableIdentities(item, version)
                 PendingPortableMedia(item, size, hash)
             }
             require(items.map { it.item.id }.distinct().size == items.size) {
@@ -412,11 +456,40 @@ object PortableArchiveCodec {
             }
             validateAlbumReferences(items.map { it.item.id }, albums)
             require(input.available() == 0) { "Trailing manifest data." }
-            return ParsedPortableManifest(archiveId, createdAt, items, albums)
+            return ParsedPortableManifest(archiveId, createdAt, items, albums, version)
         } catch (error: IllegalArgumentException) {
             throw error
         } catch (error: Exception) {
             throw IllegalArgumentException("Malformed portable manifest.", error)
+        }
+    }
+
+    private fun validatePortableIdentities(item: MediaItem, version: Int) {
+        require(item.remoteUniqueId.isEmpty() || isValidRemoteUniqueId(item.remoteUniqueId)) {
+            "Portable media has a malformed remote unique ID."
+        }
+        if (version == LEGACY_VERSION) return
+        require(item.remoteFileId.isEmpty() || isValidRemoteId(item.remoteFileId)) {
+            "Portable media has a malformed remote.id."
+        }
+        require(item.thumbnailRemoteUniqueId.isEmpty() ||
+            isValidRemoteUniqueId(item.thumbnailRemoteUniqueId)
+        ) { "Portable thumbnail has a malformed remote unique ID." }
+        require(item.thumbnailRemoteFileId.isEmpty() ||
+            isValidRemoteId(item.thumbnailRemoteFileId)
+        ) { "Portable thumbnail has a malformed remote.id." }
+        // A download identifier without its stable matching key cannot be resolved safely by a
+        // restored portable row. Unique-only rows remain valid for later verified backfill.
+        require(item.remoteUniqueId.isNotEmpty() || item.remoteFileId.isEmpty()) {
+            "Portable remote.id requires a remote unique ID."
+        }
+        require(item.thumbnailRemoteUniqueId.isNotEmpty() || item.thumbnailRemoteFileId.isEmpty()) {
+            "Portable thumbnail remote.id requires a remote unique ID."
+        }
+        if (item.thumbnailRemoteUniqueId.isNotEmpty() || item.thumbnailRemoteFileId.isNotEmpty()) {
+            require(item.remoteUniqueId.isNotEmpty()) {
+                "Portable thumbnail identity requires a full-file unique ID."
+            }
         }
     }
 

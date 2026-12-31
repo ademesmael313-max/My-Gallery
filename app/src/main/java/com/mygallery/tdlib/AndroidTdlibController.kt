@@ -20,9 +20,11 @@ import com.mygallery.core.tdlib.DOCUMENT_POSTING_PERMISSION_MESSAGE
 import com.mygallery.core.tdlib.FloodWaitPolicy
 import com.mygallery.core.tdlib.encodeRequestedCursors
 import com.mygallery.core.tdlib.isExpectedRemoteFile
-import com.mygallery.core.tdlib.isLegacyNumericRemoteFileIdentity
+import com.mygallery.core.tdlib.isExpectedRemoteUniqueFile
+import com.mygallery.core.tdlib.isDownloadableRemoteId
+import com.mygallery.core.tdlib.isLegacyNumericRemoteUniqueIdentity
 import com.mygallery.core.tdlib.isPersistentRemoteFileIdentity
-import com.mygallery.core.tdlib.isValidRemoteFileIdentity
+import com.mygallery.core.tdlib.isValidRemoteId
 import com.mygallery.core.tdlib.isValidRemoteUniqueId
 import com.mygallery.core.tdlib.isReconciliationCursorAmbiguous
 import com.mygallery.core.tdlib.paginateGetChatHistory
@@ -87,6 +89,14 @@ import javax.inject.Singleton
  * The native library is loaded explicitly before the first JsonClient use so a missing or
  * incompatible ABI becomes TdlibState.ERROR before any native method is called.
  */
+/** The v1 numeric value is not proof of a RemoteFile.unique_id or a download target. */
+private fun isUnverifiedLegacyNumericIdentity(
+    nativeFileId: Int,
+    remoteUniqueId: String,
+    remoteFileId: String,
+): Boolean = remoteFileId.isEmpty() &&
+    isLegacyNumericRemoteUniqueIdentity(nativeFileId, remoteUniqueId)
+
 @Singleton
 class AndroidTdlibController @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -970,10 +980,13 @@ class AndroidTdlibController @Inject constructor(
                 ?.optJSONObject("document")
                 ?.optJSONObject("document")
             val remote = file?.optJSONObject("remote")
-            val remoteId = remote?.optString("unique_id", "").orEmpty()
+            val remoteFileId = remote?.optString("id", "").orEmpty()
+            val remoteUniqueId = remote?.optString("unique_id", "").orEmpty()
             val remoteComplete = remote?.optBoolean("is_uploading_completed", false) == true
-            if (remoteComplete && !isValidRemoteUniqueId(remoteId)) {
-                throw IllegalStateException("TDLib returned a malformed uploaded remote identity.")
+            if (remoteComplete && (!isDownloadableRemoteId(remoteFileId) ||
+                    !isValidRemoteUniqueId(remoteUniqueId))
+            ) {
+                throw IllegalStateException("TDLib returned an incomplete or unsupported uploaded remote identity.")
             }
             val uploadedSize = remote?.optLong("uploaded_size", 0L) ?: 0L
             val fileSize = file?.optLong("size", 0L) ?: 0L
@@ -985,11 +998,14 @@ class AndroidTdlibController @Inject constructor(
             val sizeMatches = (uploadedSize > 0L || fileSize > 0L) &&
                 (uploadedSize <= 0L || uploadedSize == expectedSize) &&
                 (fileSize <= 0L || fileSize == expectedSize)
-            if (remoteComplete && remoteId.isNotEmpty() && sizeMatches && actualIsPersistent) {
+            if (remoteComplete && remoteFileId.isNotEmpty() && remoteUniqueId.isNotEmpty() &&
+                sizeMatches && actualIsPersistent
+            ) {
                 return UploadedDocument(
                     messageId = actualMessageId,
                     fileId = file.optInt("id", 0),
-                    remoteFileId = remoteId,
+                    remoteUniqueId = remoteUniqueId,
+                    remoteFileId = remoteFileId,
                     byteCount = if (fileSize > 0L) fileSize else uploadedSize,
                 )
             }
@@ -1081,33 +1097,42 @@ class AndroidTdlibController @Inject constructor(
         if (cacheCleanupMediaIds.containsKey(item.id)) {
             throw CancellationException("This media row is being cache-cleaned.")
         }
-        // Edited and portable rows own their local files. They must never be refreshed through a
-        // source channel message merely because the editor retained the source chat ID.
-        if (item.isLocalCopy || item.id.startsWith("local:") || item.id.startsWith("portable:")) {
-            return null
-        }
-        if (isLegacyNumericRemoteFileIdentity(item.tdlibFileId, item.remoteFileId)) {
-            // The v1 integer was not a TDLib unique ID. Require a verified refresh/reconciliation
-            // to establish the real RemoteFile identity before downloading this row.
-            return null
-        }
+        if (isUnverifiedLegacyNumericIdentity(
+                item.tdlibFileId,
+                item.remoteUniqueId,
+                item.remoteFileId,
+            )
+        ) return null
+        val portable = item.id.startsWith("portable:")
+        if (portable) return downloadPortableOriginalResolved(item)
+        // Edited and other local rows own their files and are never refreshed through a channel.
+        if (item.isLocalCopy || item.id.startsWith("local:")) return null
         val hasChannelIdentity = item.chatId != 0L || item.messageId != 0L
         if (hasChannelIdentity &&
             (item.chatId == 0L || !isPersistentTdlibMessageId(item.messageId))
         ) return null
         val expectedRemoteFileId = item.remoteFileId.takeIf { it.isNotEmpty() }?.also {
-            require(isValidRemoteUniqueId(it)) { "The cached remote file identity is malformed." }
+            require(isValidRemoteId(it)) { "The cached remote file ID is malformed." }
+        }
+        val expectedRemoteUniqueId = item.remoteUniqueId.takeIf { it.isNotEmpty() }?.also {
+            require(isValidRemoteUniqueId(it)) { "The cached remote unique ID is malformed." }
         }
         if (!hasChannelIdentity) {
-            // Other local items have no channel message to refresh. A persistent remote ID is
-            // still checked before their legacy fallback is allowed.
             return if (expectedRemoteFileId != null) {
-                downloadOriginalByRemoteIdResolved(expectedRemoteFileId)
+                downloadOriginalByRemoteIdResolved(
+                    remoteFileId = expectedRemoteFileId,
+                    expectedRemoteUniqueId = expectedRemoteUniqueId,
+                    expectedItemId = item.id,
+                )
             } else {
-                null
+                downloadLegacyUniqueOriginalResolved(item)
             }
         }
-        return downloadMessageOriginal(item, expectedRemoteFileId = expectedRemoteFileId)
+        return downloadMessageOriginal(
+            item,
+            expectedRemoteFileId = expectedRemoteFileId,
+            expectedRemoteUniqueId = expectedRemoteUniqueId,
+        )
     }
 
     override suspend fun downloadOriginalByRemoteId(remoteFileId: String): String? {
@@ -1118,13 +1143,29 @@ class AndroidTdlibController @Inject constructor(
         }
     }
 
-    private suspend fun downloadOriginalByRemoteIdResolved(remoteFileId: String): String? {
-        require(isValidRemoteUniqueId(remoteFileId)) { "A valid remote file ID is required." }
+    private suspend fun downloadOriginalByRemoteIdResolved(
+        remoteFileId: String,
+        expectedRemoteUniqueId: String? = null,
+        expectedItemId: String? = null,
+    ): String? {
+        require(isDownloadableRemoteId(remoteFileId)) {
+            "A non-URL TDLib remote.id is required for this download."
+        }
+        if (expectedRemoteUniqueId != null) require(isValidRemoteUniqueId(expectedRemoteUniqueId)) {
+            "A valid remote unique ID is required."
+        }
         val items = mediaDao.itemsByRemoteFileId(remoteFileId)
-        val item = when (items.size) {
-            0 -> return null
-            1 -> items.single()
+        val item = when {
+            expectedItemId != null -> mediaDao.itemById(expectedItemId)
+                ?: throw IllegalStateException("The expected gallery row is missing.")
+            items.size == 0 -> return null
+            items.size == 1 -> items.single()
             else -> throw IllegalStateException("The remote file ID is ambiguous.")
+        }
+        if (items.size > 1 && expectedItemId == null ||
+            expectedItemId != null && items.any { it.id != item.id }
+        ) {
+            throw IllegalStateException("The remote file ID is ambiguous.")
         }
         if (cacheCleanupMediaIds.containsKey(item.id)) {
             throw CancellationException("This media row is being cache-cleaned.")
@@ -1132,21 +1173,134 @@ class AndroidTdlibController @Inject constructor(
         if (item.isLocalCopy || item.id.startsWith("local:") || item.id.startsWith("portable:")) {
             return null
         }
-        if (isLegacyNumericRemoteFileIdentity(item.tdlibFileId, item.remoteFileId)) return null
+        if (isUnverifiedLegacyNumericIdentity(
+                item.tdlibFileId,
+                item.remoteUniqueId,
+                item.remoteFileId,
+            )
+        ) return null
         if ((item.chatId != 0L || item.messageId != 0L) &&
             (item.chatId == 0L || !isPersistentTdlibMessageId(item.messageId))
         ) return null
-        if (item.chatId != 0L && item.messageId != 0L) {
+        val uniqueId = expectedRemoteUniqueId ?: item.remoteUniqueId.takeIf { it.isNotEmpty() }
+        if (uniqueId == null) return null
+        if (expectedItemId != null) {
+            require(item.remoteUniqueId == uniqueId) {
+                "The expected gallery row has a different remote unique ID."
+            }
+            if (item.remoteFileId.isNotEmpty()) {
+                require(item.remoteFileId == remoteFileId) {
+                    "The expected gallery row has a different remote file ID."
+                }
+            }
+        }
+        if (item.chatId != 0L && item.messageId != 0L && expectedItemId == null) {
             return downloadMessageOriginal(
                 item.toMediaItem(),
-                // The explicit remote ID is the expected identity even when the cached row is
-                // the exact v1 numeric compatibility shape.
                 expectedRemoteFileId = remoteFileId,
+                expectedRemoteUniqueId = uniqueId,
             )
         }
-        if (!isValidRemoteFileIdentity(item.tdlibFileId, item.remoteFileId)) {
-            // A missing native ID with a valid nonnumeric unique ID is resolvable below.
-            return null
+        return downloadRemoteFileResolved(
+            remoteFileId = remoteFileId,
+            expectedRemoteUniqueId = uniqueId,
+            expectedItemId = item.id,
+            // Channel rows use downloadMessageOriginal above. This direct path is for
+            // legacy/no-channel rows and must not apply an ambiguous gallery update.
+            updateGallery = false,
+        )
+    }
+
+    /** Resolves an old unique-only row only through an unambiguous synced channel identity. */
+    private suspend fun downloadLegacyUniqueOriginalResolved(item: MediaItem): String? {
+        val remoteUniqueId = item.remoteUniqueId
+        if (!isValidRemoteUniqueId(remoteUniqueId)) return null
+        val remoteFileId = syncedRemoteFileId(remoteUniqueId) ?: return null
+        return downloadRemoteFileResolved(
+            remoteFileId = remoteFileId,
+            expectedRemoteUniqueId = remoteUniqueId,
+            expectedItemId = item.id,
+            // The synced source and this legacy row can share unique_id. Return the verified
+            // bytes without applying an ambiguous gallery-row update; sync owns any later
+            // durable backfill when a persistent channel message is available.
+            updateGallery = false,
+        )
+    }
+
+    /** Portable rows keep their bytes local; only a missing-byte request uses a remote source. */
+    private suspend fun downloadPortableOriginalResolved(item: MediaItem): String? {
+        val remoteUniqueId = item.remoteUniqueId.takeIf { it.isNotEmpty() }?.also {
+            require(isValidRemoteUniqueId(it)) { "The portable remote unique ID is malformed." }
+        }
+        val archivedRemoteFileId = item.remoteFileId.takeIf { it.isNotEmpty() }?.also {
+            require(isValidRemoteId(it)) { "The portable remote file ID is malformed." }
+        }
+        // A portable row has no channel message to refresh. Require the authenticated stable
+        // identity even when a v2 manifest happens to contain only remote.id.
+        if (remoteUniqueId == null) return null
+        val remoteFileId = archivedRemoteFileId
+            ?: syncedRemoteFileId(remoteUniqueId)
+            ?: return null
+        return downloadRemoteFileResolved(
+            remoteFileId = remoteFileId,
+            expectedRemoteUniqueId = remoteUniqueId,
+            expectedItemId = item.id,
+            updateGallery = false,
+        )
+    }
+
+    /**
+     * Returns one verified remote.id, never an arbitrary row when several remotes share a key.
+     * A migrated channel row may still have a blank remote.id; refresh that exact channel message
+     * so the old unique-only archive can be resolved without guessing from the native file ID.
+     */
+    private suspend fun syncedRemoteFileId(remoteUniqueId: String): String? {
+        if (!isValidRemoteUniqueId(remoteUniqueId)) return null
+        val candidates = mediaDao.itemsByRemoteUniqueId(remoteUniqueId).filter { candidate ->
+            !candidate.isLocalCopy && !candidate.id.startsWith("local:") &&
+                !candidate.id.startsWith("portable:") && candidate.chatId != 0L &&
+                isPersistentTdlibMessageId(candidate.messageId)
+        }
+        // A malformed synced identity is not a reason to ignore a possible conflict. Blank IDs
+        // are simply not backfill evidence; every nonblank value must be valid and agree.
+        candidates.forEach { candidate ->
+            require(candidate.remoteFileId.isEmpty() || isValidRemoteId(candidate.remoteFileId)) {
+                "The synced channel row has a malformed remote file ID."
+            }
+        }
+        require(candidates.size <= 1) { "The synced remote unique ID is ambiguous." }
+        val candidate = candidates.singleOrNull() ?: return null
+        if (candidate.remoteFileId.isNotEmpty()) {
+            require(
+                isPersistentRemoteFileIdentity(
+                    candidate.tdlibFileId,
+                    candidate.remoteFileId,
+                    candidate.remoteUniqueId,
+                ),
+            ) { "The synced channel row has an incomplete remote identity." }
+            return candidate.remoteFileId
+        }
+
+        val id = requireClient()
+        // A migrated numeric value is only a matching hint. Refresh the exact channel message and
+        // require the response to confirm that same unique_id before using its remote.id.
+        val refreshed = refreshMessageForDownload(
+            id = id,
+            chatId = candidate.chatId,
+            messageId = candidate.messageId,
+            expectedRemoteUniqueId = remoteUniqueId,
+        )
+        return refreshed.remoteFileId.takeIf { isValidRemoteId(it) }
+    }
+
+    private suspend fun downloadRemoteFileResolved(
+        remoteFileId: String,
+        expectedRemoteUniqueId: String?,
+        expectedItemId: String?,
+        updateGallery: Boolean,
+    ): String? {
+        require(isDownloadableRemoteId(remoteFileId)) {
+            "A non-URL TDLib remote.id is required for this download."
         }
         val id = requireClient()
         val file = request(
@@ -1156,16 +1310,33 @@ class AndroidTdlibController @Inject constructor(
                 .put("remote_file_id", remoteFileId)
                 .put("file_type", JSONObject().put("@type", "fileTypeUnknown")),
         )
-        val actualRemoteId = file.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
-        if (!isExpectedRemoteFile(actualRemoteId, remoteFileId)) {
-            throw IllegalStateException("TDLib resolved a different remote file identity.")
+        val remote = file.optJSONObject("remote")
+        val actualRemoteFileId = remote?.optString("id", "").orEmpty()
+        val actualRemoteUniqueId = remote?.optString("unique_id", "").orEmpty()
+        if (expectedRemoteUniqueId != null) {
+            require(
+                isExpectedRemoteFile(
+                    actualRemoteFileId,
+                    remoteFileId,
+                    actualRemoteUniqueId,
+                    expectedRemoteUniqueId,
+                ),
+            ) { "TDLib resolved a different remote file identity." }
+        } else {
+            require(isExpectedRemoteFile(actualRemoteFileId, remoteFileId)) {
+                "TDLib resolved a different remote file ID."
+            }
+        }
+        require(isValidRemoteUniqueId(actualRemoteUniqueId)) {
+            "TDLib returned a file without a remote unique ID."
         }
         return downloadFileById(
             id = id,
             fileId = file.optInt("id", 0),
-            updateGallery = true,
+            updateGallery = updateGallery,
             expectedRemoteFileId = remoteFileId,
-            expectedItemId = item.id,
+            expectedRemoteUniqueId = expectedRemoteUniqueId ?: actualRemoteUniqueId.takeIf { it.isNotEmpty() },
+            expectedItemId = expectedItemId,
         )
     }
 
@@ -1287,6 +1458,7 @@ class AndroidTdlibController @Inject constructor(
     private suspend fun downloadMessageOriginal(
         item: MediaItem,
         expectedRemoteFileId: String? = null,
+        expectedRemoteUniqueId: String? = null,
     ): String? {
         val id = requireClient()
         val refreshed = refreshMessageForDownload(
@@ -1294,17 +1466,23 @@ class AndroidTdlibController @Inject constructor(
             chatId = item.chatId,
             messageId = item.messageId,
             expectedRemoteFileId = expectedRemoteFileId,
+            expectedRemoteUniqueId = expectedRemoteUniqueId,
         )
         val fileId = refreshed.tdlibFileId
-        val remoteId = refreshed.remoteFileId
-        require(isPersistentRemoteFileIdentity(fileId, remoteId)) {
+        val remoteFileId = refreshed.remoteFileId
+        val remoteUniqueId = refreshed.remoteUniqueId
+        require(isDownloadableRemoteId(remoteFileId)) {
+            "TDLib returned a URL-only file; download generation is not supported."
+        }
+        require(isPersistentRemoteFileIdentity(fileId, remoteFileId, remoteUniqueId)) {
             "TDLib did not provide a downloadable persistent file identity."
         }
         return downloadFileById(
             id = id,
             fileId = fileId,
             updateGallery = true,
-            expectedRemoteFileId = remoteId,
+            expectedRemoteFileId = remoteFileId,
+            expectedRemoteUniqueId = remoteUniqueId,
             expectedItemId = refreshed.id,
         )
     }
@@ -1315,7 +1493,9 @@ class AndroidTdlibController @Inject constructor(
         chatId: Long,
         messageId: Long,
         expectedRemoteFileId: String? = null,
+        expectedRemoteUniqueId: String? = null,
         expectedThumbnailRemoteFileId: String? = null,
+        expectedThumbnailRemoteUniqueId: String? = null,
     ): MediaItemEntity {
         require(chatId != 0L && isPersistentTdlibMessageId(messageId)) {
             "A persistent channel message identity is required."
@@ -1345,29 +1525,32 @@ class AndroidTdlibController @Inject constructor(
         require(hasResolvableGalleryIdentity(mapped)) {
             "TDLib omitted a resolvable gallery file identity; the cached row was not changed."
         }
-        val resolved = mapped.copy(
-            tdlibFileId = resolveMissingFileId(id, mapped.tdlibFileId, mapped.remoteFileId),
-            thumbnailFileId = resolveMissingFileId(
-                id,
-                mapped.thumbnailFileId,
-                mapped.thumbnailRemoteFileId,
-            ),
-        )
-        // An explicitly requested identity must not be overwritten by a mismatched response.
+        val resolved = resolveGalleryIdentity(id, mapped)
         // Each variant is checked independently: documents may legitimately have no thumbnail.
         require(
-            expectedRemoteFileId == null ||
-                isExpectedRemoteFile(resolved.remoteFileId, expectedRemoteFileId),
+            (expectedRemoteFileId == null ||
+                isExpectedRemoteFile(resolved.remoteFileId, expectedRemoteFileId)) &&
+                (expectedRemoteUniqueId == null ||
+                    isExpectedRemoteUniqueFile(resolved.remoteUniqueId, expectedRemoteUniqueId)),
         ) { "The photo's remote identity changed; reconcile it again." }
         require(
-            expectedThumbnailRemoteFileId == null ||
-                isExpectedRemoteFile(resolved.thumbnailRemoteFileId, expectedThumbnailRemoteFileId),
+            (expectedThumbnailRemoteFileId == null ||
+                isExpectedRemoteFile(
+                    resolved.thumbnailRemoteFileId,
+                    expectedThumbnailRemoteFileId,
+                )) &&
+                (expectedThumbnailRemoteUniqueId == null ||
+                    isExpectedRemoteUniqueFile(
+                        resolved.thumbnailRemoteUniqueId,
+                        expectedThumbnailRemoteUniqueId,
+                    )),
         ) { "The photo's thumbnail identity changed; reconcile it again." }
         require(hasCompleteGalleryIdentity(resolved)) {
             "TDLib did not provide a complete gallery file identity; the cached row was not changed."
         }
         if (resolved.thumbnailFileId != 0 || resolved.thumbnailRemoteFileId.isNotBlank() ||
-            expectedThumbnailRemoteFileId != null
+            resolved.thumbnailRemoteUniqueId.isNotBlank() || expectedThumbnailRemoteFileId != null ||
+            expectedThumbnailRemoteUniqueId != null
         ) {
             require(resolved.thumbnailFileId > 0) {
                 "TDLib did not resolve the requested thumbnail identity; the cached row was not changed."
@@ -1384,8 +1567,10 @@ class AndroidTdlibController @Inject constructor(
             expectedRowMissing = expectedRow == null,
             expectedRowItemId = expectedRow?.id,
             expectedRowFullFileId = expectedRow?.tdlibFileId,
-            expectedRowFullRemoteFileId = expectedRow?.remoteFileId,
+            expectedRowFullRemoteUniqueId = expectedRow?.remoteUniqueId,
             expectedRowThumbnailFileId = expectedRow?.thumbnailFileId,
+            expectedRowThumbnailRemoteUniqueId = expectedRow?.thumbnailRemoteUniqueId,
+            expectedRowFullRemoteFileId = expectedRow?.remoteFileId,
             expectedRowThumbnailRemoteFileId = expectedRow?.thumbnailRemoteFileId,
             expectedRowSnapshot = expectedRow,
         )
@@ -1396,25 +1581,124 @@ class AndroidTdlibController @Inject constructor(
         return refreshed
     }
 
-    private suspend fun resolveMissingFileId(id: Int, nativeFileId: Int, remoteFileId: String): Int {
-        require(nativeFileId >= 0) { "TDLib returned a negative native file ID." }
-        if (remoteFileId.isNotBlank()) require(isValidRemoteUniqueId(remoteFileId)) {
-            "TDLib returned a malformed remote file identity."
-        }
-        if (nativeFileId > 0) return nativeFileId
-        if (remoteFileId.isBlank()) return 0
-        val file = request(
+    private data class ResolvedFileIdentity(
+        val nativeFileId: Int,
+        val remoteFileId: String,
+        val remoteUniqueId: String,
+    )
+
+    /** Resolves all three file identifiers without treating unique_id as a remote.id substitute. */
+    private suspend fun resolveGalleryIdentity(id: Int, item: MediaItemEntity): MediaItemEntity {
+        val full = resolveFileIdentity(
             id,
-            JSONObject()
-                .put("@type", "getRemoteFile")
-                .put("remote_file_id", remoteFileId)
-                .put("file_type", JSONObject().put("@type", "fileTypeUnknown")),
+            item.tdlibFileId,
+            item.remoteFileId,
+            item.remoteUniqueId,
         )
-        val actualRemoteId = file.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
-        if (!isExpectedRemoteFile(actualRemoteId, remoteFileId)) {
-            throw IllegalStateException("TDLib resolved a different remote file identity.")
+        val thumbnail = resolveFileIdentity(
+            id,
+            item.thumbnailFileId,
+            item.thumbnailRemoteFileId,
+            item.thumbnailRemoteUniqueId,
+        )
+        return item.copy(
+            tdlibFileId = full.nativeFileId,
+            remoteFileId = full.remoteFileId,
+            remoteUniqueId = full.remoteUniqueId,
+            thumbnailFileId = thumbnail.nativeFileId,
+            thumbnailRemoteFileId = thumbnail.remoteFileId,
+            thumbnailRemoteUniqueId = thumbnail.remoteUniqueId,
+        )
+    }
+
+    /**
+     * getFile can fill missing remote fields when TDLib supplied a native ID. getRemoteFile is
+     * used only for a real remote.id; unique_id is never passed to that resolver. Every known
+     * field must agree, while blank fields may be filled by the verified response.
+     */
+    private suspend fun resolveFileIdentity(
+        id: Int,
+        nativeFileId: Int,
+        remoteFileId: String,
+        remoteUniqueId: String,
+    ): ResolvedFileIdentity {
+        require(nativeFileId >= 0) { "TDLib returned a negative native file ID." }
+        if (remoteFileId.isNotBlank()) require(isValidRemoteId(remoteFileId)) {
+            "TDLib returned a malformed remote file ID."
         }
-        return file.optInt("id", 0)
+        if (remoteUniqueId.isNotBlank()) require(isValidRemoteUniqueId(remoteUniqueId)) {
+            "TDLib returned a malformed remote unique ID."
+        }
+        if (nativeFileId > 0 && remoteFileId.isNotBlank() && remoteUniqueId.isNotBlank()) {
+            return ResolvedFileIdentity(nativeFileId, remoteFileId, remoteUniqueId)
+        }
+        if (nativeFileId == 0 && !isDownloadableRemoteId(remoteFileId)) {
+            // There is no supported resolver for a unique-id-only, URL-only, or unknown file.
+            // In particular, do not call getRemoteFile for an HTTP(S) identity that needs
+            // file-generation callbacks this app does not implement.
+            return ResolvedFileIdentity(nativeFileId, remoteFileId, remoteUniqueId)
+        }
+        val file = if (nativeFileId > 0) {
+            request(
+                id,
+                JSONObject()
+                    .put("@type", "getFile")
+                    .put("file_id", nativeFileId),
+            )
+        } else {
+            request(
+                id,
+                JSONObject()
+                    .put("@type", "getRemoteFile")
+                    .put("remote_file_id", remoteFileId)
+                    .put("file_type", JSONObject().put("@type", "fileTypeUnknown")),
+            )
+        }
+        requireClientGeneration(id)
+        val resolvedNativeFileId = file.optInt("id", 0)
+        require(resolvedNativeFileId >= 0) { "TDLib returned a negative native file ID." }
+        if (nativeFileId > 0) {
+            require(resolvedNativeFileId == nativeFileId) {
+                "TDLib resolved a different native file ID."
+            }
+        }
+        val remote = file.optJSONObject("remote")
+            ?: throw IllegalStateException("TDLib returned a file without remote metadata.")
+        val actualRemoteFileId = remote.optString("id", "").orEmpty()
+        val actualRemoteUniqueId = remote.optString("unique_id", "").orEmpty()
+        if (actualRemoteFileId.isNotEmpty()) require(isValidRemoteId(actualRemoteFileId)) {
+            "TDLib returned a malformed remote file ID."
+        }
+        if (actualRemoteUniqueId.isNotEmpty()) require(isValidRemoteUniqueId(actualRemoteUniqueId)) {
+            "TDLib returned a malformed remote unique ID."
+        }
+        if (remoteFileId.isNotBlank()) {
+            require(isExpectedRemoteFile(actualRemoteFileId, remoteFileId)) {
+                "TDLib resolved a different remote file ID."
+            }
+        }
+        if (remoteUniqueId.isNotBlank()) {
+            require(isExpectedRemoteUniqueFile(actualRemoteUniqueId, remoteUniqueId)) {
+                "TDLib resolved a different remote unique ID."
+            }
+        }
+        return ResolvedFileIdentity(
+            nativeFileId = resolvedNativeFileId,
+            remoteFileId = actualRemoteFileId,
+            remoteUniqueId = actualRemoteUniqueId,
+        )
+    }
+
+    /** Maps a sync response and resolves missing native/remote metadata before persistence. */
+    private suspend fun mapGalleryMessageForSync(
+        id: Int,
+        message: JSONObject,
+        chatId: Long,
+    ): MediaItemEntity? {
+        val mapped = TdlibMessageMapper.toMediaItem(message, expectedChatId = chatId) ?: return null
+        val resolved = resolveGalleryIdentity(id, mapped)
+        requireClientGeneration(id)
+        return resolved.takeIf(::hasCompleteGalleryIdentity)
     }
 
     override suspend fun uploadSavedMessagesArchive(
@@ -1482,6 +1766,7 @@ class AndroidTdlibController @Inject constructor(
         }
         return saved.copy(
             byteCount = if (saved.byteCount > 0L) saved.byteCount else source.length(),
+            remoteUniqueId = uploaded.remoteUniqueId.ifEmpty { saved.remoteUniqueId },
             remoteFileId = uploaded.remoteFileId.ifEmpty { saved.remoteFileId },
         )
     }
@@ -1542,36 +1827,58 @@ class AndroidTdlibController @Inject constructor(
         require(archive.byteCount <= 0L || saved.byteCount <= 0L || saved.byteCount == archive.byteCount) {
             "The Saved Messages archive size changed."
         }
+        require(archive.remoteFileId.isEmpty() || saved.remoteFileId.isEmpty() ||
+            archive.remoteFileId == saved.remoteFileId) { "The archive remote file ID changed." }
+        require(archive.remoteUniqueId.isEmpty() || saved.remoteUniqueId.isEmpty() ||
+            archive.remoteUniqueId == saved.remoteUniqueId) { "The archive remote unique ID changed." }
         val documentFile = message.optJSONObject("content")?.optJSONObject("document")
             ?.optJSONObject("document") ?: throw IllegalStateException("The archive document is missing.")
-        val expectedRemoteId = saved.remoteFileId.takeIf { it.isNotEmpty() }?.also {
-            require(isValidRemoteUniqueId(it)) { "The archive remote file identity is malformed." }
+        val documentRemote = documentFile.optJSONObject("remote")
+        val expectedRemoteFileId = archive.remoteFileId.takeIf { it.isNotEmpty() }
+            ?: saved.remoteFileId.takeIf { it.isNotEmpty() }
+            ?: documentRemote?.optString("id", "")?.takeIf { it.isNotEmpty() }
+        val expectedRemoteUniqueId = archive.remoteUniqueId.takeIf { it.isNotEmpty() }
+            ?: saved.remoteUniqueId.takeIf { it.isNotEmpty() }
+            ?: documentRemote?.optString("unique_id", "")?.takeIf { it.isNotEmpty() }
+        if (expectedRemoteFileId != null) require(isDownloadableRemoteId(expectedRemoteFileId)) {
+            "The archive remote file ID must be a non-URL TDLib download identifier."
         }
+        if (expectedRemoteUniqueId != null) require(isValidRemoteUniqueId(expectedRemoteUniqueId)) {
+            "The archive remote unique ID is malformed."
+        }
+        require(expectedRemoteFileId != null) { "The archive has no downloadable remote.id." }
         val fileId = documentFile.optInt("id", 0)
         val resolvedFile = if (fileId > 0) {
             documentFile
         } else {
-            val remoteId = documentFile.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
-            require(remoteId.isNotBlank()) { "The archive has no downloadable file identity." }
             request(
                 id,
                 JSONObject()
                     .put("@type", "getRemoteFile")
-                    .put("remote_file_id", remoteId)
+                    .put("remote_file_id", expectedRemoteFileId)
                     .put("file_type", JSONObject().put("@type", "fileTypeUnknown")),
             )
         }
-        if (expectedRemoteId != null) {
-            val resolvedRemoteId = resolvedFile.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
-            require(isExpectedRemoteFile(resolvedRemoteId, expectedRemoteId)) {
-                "TDLib resolved a different archive file identity."
+        val resolvedRemote = resolvedFile.optJSONObject("remote")
+        val actualRemoteFileId = resolvedRemote?.optString("id", "").orEmpty()
+        val actualRemoteUniqueId = resolvedRemote?.optString("unique_id", "").orEmpty()
+        require(isExpectedRemoteFile(actualRemoteFileId, expectedRemoteFileId)) {
+            "TDLib resolved a different archive remote file ID."
+        }
+        require(isValidRemoteUniqueId(actualRemoteUniqueId)) {
+            "TDLib returned an archive without a remote unique ID."
+        }
+        if (expectedRemoteUniqueId != null) {
+            require(isExpectedRemoteUniqueFile(actualRemoteUniqueId, expectedRemoteUniqueId)) {
+                "TDLib resolved a different archive remote unique ID."
             }
         }
         val path = downloadFileById(
             id = id,
             fileId = resolvedFile.optInt("id", 0),
             updateGallery = false,
-            expectedRemoteFileId = expectedRemoteId,
+            expectedRemoteFileId = expectedRemoteFileId,
+            expectedRemoteUniqueId = expectedRemoteUniqueId ?: actualRemoteUniqueId,
         ) ?: throw IllegalStateException("The Saved Messages archive could not be downloaded completely.")
         val file = File(path)
         requireClientGeneration(id)
@@ -1619,7 +1926,8 @@ class AndroidTdlibController @Inject constructor(
             messageId = messageId,
             reference = reference,
             byteCount = size,
-            remoteFileId = file.optJSONObject("remote")?.optString("unique_id", "").orEmpty(),
+            remoteUniqueId = file.optJSONObject("remote")?.optString("unique_id", "").orEmpty(),
+            remoteFileId = file.optJSONObject("remote")?.optString("id", "").orEmpty(),
         )
     }
 
@@ -1628,6 +1936,7 @@ class AndroidTdlibController @Inject constructor(
         fileId: Int,
         updateGallery: Boolean,
         expectedRemoteFileId: String? = null,
+        expectedRemoteUniqueId: String? = null,
         expectedItemId: String? = null,
         priority: Int = 1,
         expectedRequestId: Long? = null,
@@ -1636,19 +1945,23 @@ class AndroidTdlibController @Inject constructor(
         if (expectedItemId?.let { cacheCleanupMediaIds.containsKey(it) } == true ||
             expectedRequestId != null && cancelRequestedDownloadRequests.containsKey(expectedRequestId)
         ) throw CancellationException("This download is being cache-cleaned or cancelled.")
-        require(!updateGallery || expectedRemoteFileId?.isNotBlank() == true) {
-            "A gallery download requires an expected remote unique ID."
+        require(expectedRemoteFileId != null && isDownloadableRemoteId(expectedRemoteFileId)) {
+            "Every download requires a non-URL TDLib remote.id."
+        }
+        require(expectedRemoteUniqueId != null && isValidRemoteUniqueId(expectedRemoteUniqueId)) {
+            "Every download requires a valid remote unique ID."
         }
         require(!updateGallery || expectedItemId != null) {
             "A gallery download requires a stable row identity."
         }
-        if (expectedRemoteFileId != null) require(isValidRemoteUniqueId(expectedRemoteFileId)) {
-            "A gallery download requires a valid remote unique ID."
-        }
         if (updateGallery) {
-            require(isPersistentRemoteFileIdentity(fileId, expectedRemoteFileId.orEmpty())) {
-                "A gallery download requires a persistent native/remote identity pair."
-            }
+            require(
+                isPersistentRemoteFileIdentity(
+                    fileId,
+                    expectedRemoteFileId.orEmpty(),
+                    expectedRemoteUniqueId.orEmpty(),
+                ),
+            ) { "A gallery download requires a complete persistent remote identity." }
         }
         // Every direct download needs an ownership generation, including non-gallery archive
         // requests. Otherwise a reused native file ID can overlap a gallery request. Worker calls
@@ -1701,18 +2014,29 @@ class AndroidTdlibController @Inject constructor(
             if (file.optInt("id", 0) != fileId) {
                 throw IllegalStateException("TDLib returned a different file than requested.")
             }
-            val actualRemoteId = file.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
-            if (expectedRemoteFileId != null &&
-                !isExpectedRemoteFile(actualRemoteId, expectedRemoteFileId)
-            ) {
-                throw IllegalStateException("The downloaded file does not match the expected photo.")
+            val remote = file.optJSONObject("remote")
+            val actualRemoteFileId = remote?.optString("id", "").orEmpty()
+            val actualRemoteUniqueId = remote?.optString("unique_id", "").orEmpty()
+            if (!isExpectedRemoteFile(actualRemoteFileId, expectedRemoteFileId)) {
+                throw IllegalStateException("The downloaded file has a different remote.id.")
+            }
+            if (!isExpectedRemoteUniqueFile(actualRemoteUniqueId, expectedRemoteUniqueId)) {
+                throw IllegalStateException("The downloaded file has a different remote unique ID.")
             }
             if (updateGallery) {
+                require(
+                    isPersistentRemoteFileIdentity(
+                        fileId,
+                        actualRemoteFileId,
+                        actualRemoteUniqueId,
+                    ),
+                ) { "TDLib returned an incomplete downloaded file identity." }
                 val applied = applyFile(
                     file = file,
                     expectedClientId = id,
                     expectedItemId = expectedItemId,
                     expectedRemoteFileId = expectedRemoteFileId,
+                    expectedRemoteUniqueId = expectedRemoteUniqueId,
                     expectedRequestId = requestId,
                 )
                 if (!applied) {
@@ -1791,6 +2115,8 @@ class AndroidTdlibController @Inject constructor(
                     message = "Indexing channel photos and image documents…",
                 )
                 syncHistory(id, accessibleChatId)
+                // Backfill migrated backup rows only after the channel rows have been verified.
+                mediaDao.backfillBackupRemoteIds()
                 mutableSyncState.value = mutableSyncState.value.copy(
                     status = ChannelSyncStatus.COMPLETE,
                     message = "Channel sync complete. New posts appear automatically.",
@@ -1916,7 +2242,7 @@ class AndroidTdlibController @Inject constructor(
             true
         }
         val startFresh = existing == null || existing.status == "COMPLETE" ||
-            existing?.status == "DIRTY" || !cursorStateValid || hasAmbiguousCursor
+            existing.status == "DIRTY" || !cursorStateValid || hasAmbiguousCursor
         val pass = if (startFresh) {
             // A fresh observation snapshot never deletes rows by itself. It replaces only the
             // durable pass/cursor state; finalization remains the sole deletion authority.
@@ -2031,8 +2357,7 @@ class AndroidTdlibController @Inject constructor(
             ) {
                 throw IllegalStateException("TDLib returned a different channel message during cleanup.")
             }
-            val item = TdlibMessageMapper.toMediaItem(message, expectedChatId = chatId)
-                ?.takeIf(::hasCompleteGalleryIdentity)
+            val item = mapGalleryMessageForSync(id, message, chatId)
             val galleryMessage = isGalleryMessage(message)
             val knownNonGallery = isKnownNonGalleryMessage(message)
             mediaDao.recordReconciliationObservation(
@@ -2108,8 +2433,7 @@ class AndroidTdlibController @Inject constructor(
             }
             val galleryMessage = isGalleryMessage(message)
             val knownNonGallery = isKnownNonGalleryMessage(message)
-            val item = TdlibMessageMapper.toMediaItem(message, expectedChatId = chatId)
-                ?.takeIf(::hasCompleteGalleryIdentity)
+            val item = mapGalleryMessageForSync(id, message, chatId)
             if (item == null && (galleryMessage || !knownNonGallery)) {
                 // Incomplete, unknown, and malformed gallery evidence is not deletion proof.
                 // Record media evidence and retain any existing row for a later verified refresh.
@@ -2270,8 +2594,7 @@ class AndroidTdlibController @Inject constructor(
         if (message.optLong("chat_id", 0L) != chatId) return
         val messageId = message.optLong("id", 0L)
         if (!isPersistentTdlibMessageId(messageId)) return
-        val item = TdlibMessageMapper.toMediaItem(message, expectedChatId = chatId)
-            ?.takeIf(::hasCompleteGalleryIdentity)
+        val item = mapGalleryMessageForSync(expectedClientId, message, chatId)
         if (item == null) {
             // Invalidate any active snapshot before scheduling a fresh full pass. Invalid
             // gallery payloads are protected by that pass rather than written over cached rows.
@@ -2396,7 +2719,13 @@ class AndroidTdlibController @Inject constructor(
                         expectedRemoteFileId = item.fullRemoteFileId.takeIf {
                             !fullReady && it.isNotEmpty()
                         },
+                        expectedRemoteUniqueId = item.fullRemoteUniqueId.takeIf {
+                            !fullReady && it.isNotEmpty()
+                        },
                         expectedThumbnailRemoteFileId = item.thumbnailRemoteFileId.takeIf {
+                            !thumbnailReady && it.isNotEmpty()
+                        },
+                        expectedThumbnailRemoteUniqueId = item.thumbnailRemoteUniqueId.takeIf {
                             !thumbnailReady && it.isNotEmpty()
                         },
                     )
@@ -2697,6 +3026,7 @@ class AndroidTdlibController @Inject constructor(
                         var attemptedFileId = download.fileId
                         var attemptedItemId: String? = null
                         var attemptedRemoteId: String? = null
+                        var attemptedRemoteUniqueId: String? = null
                         try {
                             if (cacheCleanupMediaIds.containsKey(download.media.mediaId)) {
                                 // Keep the ownership handle until cleanup cancels it; clearing it
@@ -2705,26 +3035,41 @@ class AndroidTdlibController @Inject constructor(
                             }
                             // getMessage is mandatory before every channel download. It refreshes
                             // both variants and clears a stored FAILED state for the new identity.
-                            val expectedFullRemoteId = download.media.fullRemoteFileId.takeIf {
+                            val expectedFullRemoteFileId = download.media.fullRemoteFileId.takeIf {
                                 it.isNotEmpty()
                             }
-                            val expectedThumbnailRemoteId =
-                                download.media.thumbnailRemoteFileId.takeIf {
-                                    it.isNotEmpty()
-                                }
+                            val expectedFullRemoteUniqueId = download.media.fullRemoteUniqueId.takeIf {
+                                it.isNotEmpty()
+                            }
+                            val expectedThumbnailRemoteFileId =
+                                download.media.thumbnailRemoteFileId.takeIf { it.isNotEmpty() }
+                            val expectedThumbnailRemoteUniqueId =
+                                download.media.thumbnailRemoteUniqueId.takeIf { it.isNotEmpty() }
                             val refreshed = refreshMessageForDownload(
                                 id = id,
                                 chatId = download.media.chatId,
                                 messageId = download.media.messageId,
                                 expectedRemoteFileId = if (download.kind == DownloadKind.FULL) {
-                                    expectedFullRemoteId
+                                    expectedFullRemoteFileId
+                                } else {
+                                    null
+                                },
+                                expectedRemoteUniqueId = if (download.kind == DownloadKind.FULL) {
+                                    expectedFullRemoteUniqueId
                                 } else {
                                     null
                                 },
                                 expectedThumbnailRemoteFileId = if (
                                     download.kind == DownloadKind.THUMBNAIL
                                 ) {
-                                    expectedThumbnailRemoteId
+                                    expectedThumbnailRemoteFileId
+                                } else {
+                                    null
+                                },
+                                expectedThumbnailRemoteUniqueId = if (
+                                    download.kind == DownloadKind.THUMBNAIL
+                                ) {
+                                    expectedThumbnailRemoteUniqueId
                                 } else {
                                     null
                                 },
@@ -2735,15 +3080,24 @@ class AndroidTdlibController @Inject constructor(
                             failedDownloads.remove(download.media.fullFileId)
                             failedDownloads.remove(download.media.thumbnailFileId)
                             val identities = when (download.kind) {
-                                DownloadKind.FULL -> refreshed.tdlibFileId to refreshed.remoteFileId
-                                DownloadKind.THUMBNAIL ->
-                                    refreshed.thumbnailFileId to refreshed.thumbnailRemoteFileId
+                                DownloadKind.FULL -> Triple(
+                                    refreshed.tdlibFileId,
+                                    refreshed.remoteFileId,
+                                    refreshed.remoteUniqueId,
+                                )
+                                DownloadKind.THUMBNAIL -> Triple(
+                                    refreshed.thumbnailFileId,
+                                    refreshed.thumbnailRemoteFileId,
+                                    refreshed.thumbnailRemoteUniqueId,
+                                )
                             }
                             val fileId = identities.first
-                            val remoteId = identities.second
-                            require(isPersistentRemoteFileIdentity(fileId, remoteId)) {
-                                "TDLib did not provide a downloadable persistent file identity."
-                            }
+                            val remoteFileId = identities.second
+                            val remoteUniqueId = identities.third
+                            require(
+                                isPersistentRemoteFileIdentity(fileId, remoteFileId, remoteUniqueId) &&
+                                    isDownloadableRemoteId(remoteFileId),
+                            ) { "TDLib did not provide a downloadable persistent file identity." }
                             if (!visibleMediaIds.containsKey(download.media.mediaId) ||
                                 activeDownloadRequests[download.fileId] != requestId
                             ) {
@@ -2752,13 +3106,16 @@ class AndroidTdlibController @Inject constructor(
                             }
                             attemptedFileId = fileId
                             attemptedItemId = refreshed.id
-                            attemptedRemoteId = remoteId
+                            attemptedRemoteId = remoteFileId
+                            attemptedRemoteUniqueId = remoteUniqueId
                             if (fileId != download.fileId) {
                                 val updatedMedia = download.media.copy(
                                     fullFileId = refreshed.tdlibFileId,
                                     thumbnailFileId = refreshed.thumbnailFileId,
                                     fullPath = refreshed.localPath,
                                     thumbnailPath = refreshed.thumbnailPath,
+                                    fullRemoteUniqueId = refreshed.remoteUniqueId,
+                                    thumbnailRemoteUniqueId = refreshed.thumbnailRemoteUniqueId,
                                     fullRemoteFileId = refreshed.remoteFileId,
                                     thumbnailRemoteFileId = refreshed.thumbnailRemoteFileId,
                                 )
@@ -2804,7 +3161,8 @@ class AndroidTdlibController @Inject constructor(
                                 id = id,
                                 fileId = fileId,
                                 updateGallery = true,
-                                expectedRemoteFileId = remoteId,
+                                expectedRemoteFileId = remoteFileId,
+                                expectedRemoteUniqueId = remoteUniqueId,
                                 expectedItemId = refreshed.id,
                                 priority = download.priority,
                                 expectedRequestId = requestId,
@@ -2835,17 +3193,26 @@ class AndroidTdlibController @Inject constructor(
                             }
                             if (markFailure) {
                                 val itemId = attemptedItemId
-                                val remoteId = attemptedRemoteId
-                                if (itemId != null && remoteId != null) {
+                                val remoteFileId = attemptedRemoteId
+                                val remoteUniqueId = attemptedRemoteUniqueId
+                                if (itemId != null && remoteFileId != null && remoteUniqueId != null) {
                                     try {
                                         // Never mark a different row through a reused numeric file ID.
                                         when (download.kind) {
                                             DownloadKind.THUMBNAIL ->
                                                 mediaDao.markThumbnailDownloadFailedForIdentity(
-                                                    itemId, remoteId, attemptedFileId, DownloadState.FAILED,
+                                                    itemId = itemId,
+                                                    remoteUniqueId = remoteUniqueId,
+                                                    remoteFileId = remoteFileId,
+                                                    fileId = attemptedFileId,
+                                                    state = DownloadState.FAILED,
                                                 )
                                             DownloadKind.FULL -> mediaDao.markDownloadFailedForIdentity(
-                                                itemId, remoteId, attemptedFileId, DownloadState.FAILED,
+                                                itemId = itemId,
+                                                remoteUniqueId = remoteUniqueId,
+                                                remoteFileId = remoteFileId,
+                                                fileId = attemptedFileId,
+                                                state = DownloadState.FAILED,
                                             )
                                         }
                                     } catch (_: Exception) {
@@ -2883,48 +3250,64 @@ class AndroidTdlibController @Inject constructor(
 
     private fun selectIdentityMatch(
         nativeItems: List<MediaItemEntity>,
-        remoteItems: List<MediaItemEntity>,
-        remoteId: String,
+        uniqueItems: List<MediaItemEntity>,
+        remoteFileItems: List<MediaItemEntity>,
+        remoteFileId: String,
+        remoteUniqueId: String,
         fileId: Int,
         thumbnail: Boolean,
     ): MediaItemEntity? {
         fun nativeId(item: MediaItemEntity): Int =
             if (thumbnail) item.thumbnailFileId else item.tdlibFileId
 
-        fun persistentId(item: MediaItemEntity): String =
+        fun uniqueId(item: MediaItemEntity): String =
+            if (thumbnail) item.thumbnailRemoteUniqueId else item.remoteUniqueId
+
+        fun remoteId(item: MediaItemEntity): String =
             if (thumbnail) item.thumbnailRemoteFileId else item.remoteFileId
 
         val nativeMatches = if (fileId > 0) {
-            // Local rows are never update targets, but they still participate in collision
-            // detection: ignoring one could update a different channel row with the reused ID.
+            // Local rows participate in collision detection even though they are not update targets.
             nativeItems.filter { nativeId(it) == fileId }
         } else {
             emptyList()
         }
-        if (nativeMatches.size > 1) {
-            throw IllegalStateException("The numeric file ID is ambiguous.")
-        }
+        if (nativeMatches.size > 1) throw IllegalStateException("The numeric file ID is ambiguous.")
         val nativeMatch = nativeMatches.singleOrNull()
-        if (nativeMatch != null && persistentId(nativeMatch) != remoteId) {
-            throw IllegalStateException(
-                "The numeric file ID belongs to a different persistent identity.",
-            )
+        if (nativeMatch != null) {
+            if (uniqueId(nativeMatch) != remoteUniqueId ||
+                remoteId(nativeMatch).isNotEmpty() && remoteId(nativeMatch) != remoteFileId
+            ) {
+                throw IllegalStateException(
+                    "The numeric file ID belongs to a different persistent identity.",
+                )
+            }
         }
-        val remoteMatches = remoteItems.filter { persistentId(it) == remoteId }
-        val matches = (nativeMatches + remoteMatches).distinctBy { it.id }
-        if (matches.size > 1) {
-            throw IllegalStateException("The file identity matches multiple gallery rows.")
-        }
+        val uniqueMatches = uniqueItems.filter { uniqueId(it) == remoteUniqueId }
+        val matches = (nativeMatches + uniqueMatches).distinctBy { it.id }
+        if (matches.size > 1) throw IllegalStateException("The file identity matches multiple gallery rows.")
         val match = matches.singleOrNull() ?: return null
+        if (isUnverifiedLegacyNumericIdentity(
+                nativeId(match),
+                uniqueId(match),
+                remoteId(match),
+            )
+        ) {
+            throw IllegalStateException("The legacy numeric identity must be refreshed before a file update.")
+        }
+        // remote.id is a download resolver, not a substitute for unique_id row matching. If it
+        // belongs to another row, reject the update instead of choosing the native or unique match.
+        if (remoteFileItems.any { it.id != match.id }) {
+            throw IllegalStateException("The remote file ID belongs to a different gallery row.")
+        }
         require(!match.isLocalCopy && !match.id.startsWith("local:") &&
             !match.id.startsWith("portable:")
         ) { "The file identity belongs to a protected local row." }
-        if (!isValidRemoteFileIdentity(nativeId(match), persistentId(match)) ||
-            isLegacyNumericRemoteFileIdentity(nativeId(match), persistentId(match))
+        if (!isValidRemoteUniqueId(uniqueId(match)) ||
+            remoteId(match).isNotEmpty() && !isValidRemoteId(remoteId(match)) ||
+            remoteId(match).isNotEmpty() && remoteId(match) != remoteFileId
         ) {
-            throw IllegalStateException(
-                "A malformed or legacy numeric row cannot be updated without a verified refresh.",
-            )
+            throw IllegalStateException("The cached file identity is malformed or has changed.")
         }
         return match
     }
@@ -2934,13 +3317,19 @@ class AndroidTdlibController @Inject constructor(
         expectedClientId: Int,
         expectedItemId: String? = null,
         expectedRemoteFileId: String? = null,
+        expectedRemoteUniqueId: String? = null,
         expectedRequestId: Long? = null,
     ): Boolean {
         if (clientId != expectedClientId || closeRequested.get() || logoutInProgress.get()) return false
         val fileId = file.optInt("id", 0)
-        val remoteId = file.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
+        val remote = file.optJSONObject("remote")
+        val remoteFileId = remote?.optString("id", "").orEmpty()
+        val remoteUniqueId = remote?.optString("unique_id", "").orEmpty()
         if (expectedRemoteFileId != null &&
-            !isExpectedRemoteFile(remoteId, expectedRemoteFileId)
+            !isExpectedRemoteFile(remoteFileId, expectedRemoteFileId)
+        ) return false
+        if (expectedRemoteUniqueId != null &&
+            !isExpectedRemoteUniqueFile(remoteUniqueId, expectedRemoteUniqueId)
         ) return false
         val expectedItem = if (expectedItemId != null) {
             mediaDao.itemById(expectedItemId)
@@ -2954,7 +3343,9 @@ class AndroidTdlibController @Inject constructor(
         }
         // Every gallery file update must have both a persistent identity and a valid native ID.
         // A process-local numeric ID alone is not sufficient because TDLib can reuse it after restart.
-        if (!isPersistentRemoteFileIdentity(fileId, remoteId)) return false
+        if (!isPersistentRemoteFileIdentity(fileId, remoteFileId, remoteUniqueId) ||
+            !isDownloadableRemoteId(remoteFileId)
+        ) return false
         val requestIsCurrent = expectedRequestId == null || synchronized(downloadStateLock) {
             activeDownloadRequests[fileId] == expectedRequestId
         }
@@ -2968,26 +3359,33 @@ class AndroidTdlibController @Inject constructor(
         // persistent match fails closed instead of being ignored in favor of the other lookup.
         val nativeFullItems = mediaDao.itemsByFileId(fileId)
         val nativeThumbnailItems = mediaDao.itemsByThumbnailFileId(fileId)
-        val remoteFullItems = mediaDao.itemsByRemoteFileId(remoteId)
-        val remoteThumbnailItems = mediaDao.itemsByThumbnailRemoteFileId(remoteId)
+        val uniqueFullItems = mediaDao.itemsByRemoteUniqueId(remoteUniqueId)
+        val uniqueThumbnailItems = mediaDao.itemsByThumbnailRemoteUniqueId(remoteUniqueId)
+        val remoteFullItems = mediaDao.itemsByRemoteFileId(remoteFileId)
+        val remoteThumbnailItems = mediaDao.itemsByThumbnailRemoteFileId(remoteFileId)
         fun requireUniqueOwners(items: List<MediaItemEntity>, description: String) {
             require(items.distinctBy { it.id }.size <= 1) {
                 "The $description identity is ambiguous across gallery rows."
             }
         }
         requireUniqueOwners(nativeFullItems + nativeThumbnailItems, "numeric file")
-        requireUniqueOwners(remoteFullItems + remoteThumbnailItems, "persistent file")
+        requireUniqueOwners(uniqueFullItems + uniqueThumbnailItems, "persistent unique")
+        requireUniqueOwners(remoteFullItems + remoteThumbnailItems, "remote file")
         val fullMatch = selectIdentityMatch(
             nativeItems = nativeFullItems,
-            remoteItems = remoteFullItems,
-            remoteId = remoteId,
+            uniqueItems = uniqueFullItems,
+            remoteFileItems = remoteFullItems,
+            remoteFileId = remoteFileId,
+            remoteUniqueId = remoteUniqueId,
             fileId = fileId,
             thumbnail = false,
         )
         val thumbnailMatch = selectIdentityMatch(
             nativeItems = nativeThumbnailItems,
-            remoteItems = remoteThumbnailItems,
-            remoteId = remoteId,
+            uniqueItems = uniqueThumbnailItems,
+            remoteFileItems = remoteThumbnailItems,
+            remoteFileId = remoteFileId,
+            remoteUniqueId = remoteUniqueId,
             fileId = fileId,
             thumbnail = true,
         )
@@ -3020,7 +3418,8 @@ class AndroidTdlibController @Inject constructor(
                     val dimensions = readDimensions(path, item.mimeType)
                     MediaDownloadUpdate(
                         itemId = item.id,
-                        remoteFileId = remoteId,
+                        remoteUniqueId = remoteUniqueId,
+                        remoteFileId = remoteFileId,
                         fileId = fileId,
                         path = path,
                         state = DownloadState.DOWNLOADED,
@@ -3030,7 +3429,8 @@ class AndroidTdlibController @Inject constructor(
                 }
                 active -> MediaDownloadUpdate(
                     itemId = item.id,
-                    remoteFileId = remoteId,
+                    remoteUniqueId = remoteUniqueId,
+                    remoteFileId = remoteFileId,
                     fileId = fileId,
                     path = currentPath,
                     state = DownloadState.DOWNLOADING,

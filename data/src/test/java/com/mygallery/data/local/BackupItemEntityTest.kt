@@ -14,6 +14,8 @@ class BackupItemEntityTest {
             sourcePath = null,
             stagedPath = null,
             fileName = "photo.jpg",
+            remoteUniqueId = "unique-7",
+            remoteFileId = "remote-7",
             createdAt = 10L,
             updatedAt = 20L,
             idempotencyToken = "mygallery_0123456789abcdef0123456789abcdef",
@@ -23,6 +25,8 @@ class BackupItemEntityTest {
         val item = entity.toBackupItem()
 
         assertEquals(entity.idempotencyToken, item.idempotencyToken)
+        assertEquals("unique-7", item.remoteUniqueId)
+        assertEquals("remote-7", item.remoteFileId)
         assertEquals(BackupState.PENDING, item.state)
         assertTrue(entity.sendAttempted)
     }

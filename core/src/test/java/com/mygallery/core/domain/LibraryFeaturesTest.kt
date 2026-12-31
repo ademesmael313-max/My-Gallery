@@ -95,7 +95,7 @@ class LibraryFeaturesTest {
         width = 100,
         height = 100,
         localPath = null,
-        remoteFileId = id,
+        remoteUniqueId = id,
         tdlibFileId = 1,
         mimeType = "image/jpeg",
         byteCount = 100,

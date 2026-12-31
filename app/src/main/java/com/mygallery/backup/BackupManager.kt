@@ -23,6 +23,8 @@ import com.mygallery.core.tdlib.DOCUMENT_POSTING_PERMISSION_MESSAGE
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.UploadedDocument
 import com.mygallery.core.tdlib.isPersistentTdlibMessageId
+import com.mygallery.core.tdlib.isDownloadableRemoteId
+import com.mygallery.core.tdlib.isValidRemoteUniqueId
 import com.mygallery.data.local.BackupItemEntity
 import com.mygallery.data.local.MediaDao
 import com.mygallery.data.local.toBackupItem
@@ -218,6 +220,7 @@ class BackupManager @Inject constructor(
                 state = BackupState.PENDING.name,
                 sendAttempted = false,
                 remoteMessageId = 0L,
+                remoteUniqueId = "",
                 remoteFileId = "",
                 progress = 0,
                 errorMessage = null,
@@ -666,7 +669,16 @@ class BackupManager @Inject constructor(
         require(isPersistentTdlibMessageId(uploaded.messageId)) {
             "TDLib did not return a persistent uploaded message ID."
         }
-        require(uploaded.remoteFileId.isNotBlank()) { "TDLib did not return a remote file identity." }
+        require(
+            isValidRemoteUniqueId(uploaded.remoteUniqueId) &&
+                isDownloadableRemoteId(uploaded.remoteFileId),
+        ) { "TDLib did not return a complete downloadable remote file identity." }
+        require(current.remoteUniqueId.isEmpty() || current.remoteUniqueId == uploaded.remoteUniqueId) {
+            "The verified upload changed the backup remote unique ID."
+        }
+        require(current.remoteFileId.isEmpty() || current.remoteFileId == uploaded.remoteFileId) {
+            "The verified upload changed the backup remote.id."
+        }
         require(uploaded.byteCount == expectedSize) {
             "The uploaded document size does not match the source; the local file was kept."
         }
@@ -680,6 +692,7 @@ class BackupManager @Inject constructor(
             progress = 100,
             errorMessage = null,
             remoteMessageId = uploaded.messageId,
+            remoteUniqueId = uploaded.remoteUniqueId,
             remoteFileId = uploaded.remoteFileId,
             verifiedAt = System.currentTimeMillis(),
             updatedAt = System.currentTimeMillis(),
@@ -752,12 +765,17 @@ class BackupManager @Inject constructor(
 
     override suspend fun freeUpSpace(backupId: String, confirmationGranted: Boolean) {
         DeletionConfirmation.requireConfirmed(confirmationGranted)
+        // A pre-Phase-4 verified row may have only unique_id. Recover remote.id only from an
+        // unambiguous synced channel identity; otherwise the cleanup guard still fails closed.
+        mediaDao.backfillBackupRemoteIds()
         val record = mediaDao.backupById(backupId)
             ?: throw IllegalArgumentException("Backup record not found.")
         if (!BackupRecoveryPolicy.canDeleteVerifiedSource(
                 state = BackupState.valueOf(record.state),
                 verifiedAt = record.verifiedAt,
-            ) || record.remoteFileId.isBlank() || !isPersistentTdlibMessageId(record.remoteMessageId)
+            ) || !isValidRemoteUniqueId(record.remoteUniqueId) ||
+                !isDownloadableRemoteId(record.remoteFileId) ||
+                !isPersistentTdlibMessageId(record.remoteMessageId)
         ) {
             throw IllegalStateException("Local files can be removed only after upload verification.")
         }

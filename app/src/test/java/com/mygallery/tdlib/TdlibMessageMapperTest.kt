@@ -29,7 +29,7 @@ class TdlibMessageMapperTest {
                       "photo": {
                         "id": 1,
                         "size": 100,
-                        "remote": {"unique_id": "small-remote"},
+                        "remote": {"id": "small-remote-file", "unique_id": "small-remote"},
                         "local": {"is_downloading_completed": false}
                       }
                     },
@@ -39,7 +39,7 @@ class TdlibMessageMapperTest {
                       "photo": {
                         "id": 2,
                         "size": 1000,
-                        "remote": {"unique_id": "full-remote"},
+                        "remote": {"id": "full-remote-file", "unique_id": "full-remote"},
                         "local": {"is_downloading_completed": true, "path": "/tmp/full.jpg"}
                       }
                     }
@@ -53,34 +53,38 @@ class TdlibMessageMapperTest {
         val item = TdlibMessageMapper.toMediaItem(message)!!
 
         assertEquals(2, item.tdlibFileId)
-        assertEquals("full-remote", item.remoteFileId)
+        assertEquals("full-remote", item.remoteUniqueId)
+        assertEquals("full-remote-file", item.remoteFileId)
         assertEquals("/tmp/full.jpg", item.localPath)
         assertEquals(DownloadState.DOWNLOADED, item.downloadState)
         assertEquals(1, item.thumbnailFileId)
-        assertEquals("small-remote", item.thumbnailRemoteFileId)
+        assertEquals("small-remote", item.thumbnailRemoteUniqueId)
+        assertEquals("small-remote-file", item.thumbnailRemoteFileId)
         assertEquals(160, item.thumbnailWidth)
         assertEquals("bWluaQ==", item.minithumbnail)
         assertEquals(20, item.minithumbnailWidth)
         assertTrue(item.isCompressedPhoto)
         assertTrue(hasPersistentGalleryIdentity(item))
+        assertFalse(hasPersistentGalleryIdentity(item.copy(remoteUniqueId = "")))
         assertFalse(hasPersistentGalleryIdentity(item.copy(remoteFileId = "")))
+        assertFalse(hasPersistentGalleryIdentity(item.copy(thumbnailRemoteUniqueId = "")))
         assertFalse(hasPersistentGalleryIdentity(item.copy(thumbnailRemoteFileId = "")))
         assertTrue(
             hasPersistentGalleryIdentity(
-                item.copy(thumbnailFileId = 0, thumbnailRemoteFileId = ""),
+                item.copy(thumbnailFileId = 0, thumbnailRemoteUniqueId = "", thumbnailRemoteFileId = ""),
             ),
         )
         assertFalse(
-            hasPersistentGalleryIdentity(item.copy(tdlibFileId = 0, remoteFileId = "2")),
+            hasPersistentGalleryIdentity(item.copy(tdlibFileId = 0, remoteUniqueId = "2")),
         )
         assertTrue(
-            hasResolvableGalleryIdentity(item.copy(tdlibFileId = 0, remoteFileId = "2")),
+            hasResolvableGalleryIdentity(item.copy(tdlibFileId = 0, remoteUniqueId = "2")),
         )
         assertFalse(
-            hasCompleteGalleryIdentity(item.copy(tdlibFileId = 0, remoteFileId = "2")),
+            hasCompleteGalleryIdentity(item.copy(tdlibFileId = 0, remoteUniqueId = "2")),
         )
         assertTrue(
-            hasPersistentGalleryIdentity(item.copy(tdlibFileId = 7, remoteFileId = "7")),
+            hasPersistentGalleryIdentity(item.copy(tdlibFileId = 7, remoteUniqueId = "7")),
         )
         assertFalse(hasPersistentGalleryIdentity(item.copy(tdlibFileId = 0)))
         assertTrue(hasResolvableGalleryIdentity(item.copy(tdlibFileId = 0)))
@@ -91,7 +95,47 @@ class TdlibMessageMapperTest {
         )
         assertTrue(
             hasCompleteGalleryIdentity(
-                item.copy(thumbnailFileId = 0, thumbnailRemoteFileId = ""),
+                item.copy(thumbnailFileId = 0, thumbnailRemoteUniqueId = "", thumbnailRemoteFileId = ""),
+            ),
+        )
+    }
+
+    @Test
+    fun `URL-only identities remain identifiable but are not persistable download state`() {
+        val message = JSONObject(
+            """
+            {
+              "chat_id": -100123,
+              "id": 42,
+              "content": {
+                "@type": "messagePhoto",
+                "photo": {
+                  "sizes": [
+                    {
+                      "width": 100,
+                      "height": 100,
+                      "photo": {
+                        "id": 1,
+                        "remote": {
+                          "id": "https://example.test/photo.jpg",
+                          "unique_id": "full-unique"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val item = TdlibMessageMapper.toMediaItem(message)!!
+
+        assertTrue(hasPersistentGalleryIdentity(item))
+        assertFalse(hasResolvableGalleryIdentity(item.copy(tdlibFileId = 0)))
+        assertFalse(hasCompleteGalleryIdentity(item))
+        assertFalse(
+            hasCompleteGalleryIdentity(
+                item.copy(remoteFileId = "remote-file", thumbnailRemoteFileId = "https://example.test/thumb.jpg"),
             ),
         )
     }
@@ -115,13 +159,13 @@ class TdlibMessageMapperTest {
                     "height": 200,
                     "file": {
                       "id": 5,
-                      "remote": {"unique_id": "thumb-remote"},
+                      "remote": {"id": "thumb-remote-file", "unique_id": "thumb-remote"},
                       "local": {"is_downloading_completed": true, "path": "/tmp/thumb.png"}
                     }
                   },
                   "document": {
                     "id": 6,
-                    "remote": {"unique_id": "document-remote"},
+                    "remote": {"id": "document-remote-file", "unique_id": "document-remote"},
                     "local": {"is_downloading_completed": false}
                   }
                 }
@@ -146,14 +190,18 @@ class TdlibMessageMapperTest {
     @Test
     fun `malformed thumbnails are not treated as absent thumbnails`() {
         val missingFile = JSONObject(
-            """{"chat_id":-100123,"id":44,"content":{"@type":"messageDocument","document":{"mime_type":"image/png","thumbnail":{},"document":{"id":6,"remote":{"unique_id":"document-remote"}}}}}""",
+            """{"chat_id":-100123,"id":44,"content":{"@type":"messageDocument","document":{"mime_type":"image/png","thumbnail":{},"document":{"id":6,"remote":{"id": "document-remote-file", "unique_id":"document-remote"}}}}}""",
         )
         val blankRemote = JSONObject(
-            """{"chat_id":-100123,"id":45,"content":{"@type":"messageDocument","document":{"mime_type":"image/png","thumbnail":{"file":{"id":5,"remote":{"unique_id":""}}},"document":{"id":6,"remote":{"unique_id":"document-remote"}}}}}""",
+            """{"chat_id":-100123,"id":45,"content":{"@type":"messageDocument","document":{"mime_type":"image/png","thumbnail":{"file":{"id":5,"remote":{"id": "blank-file", "unique_id":""}}},"document":{"id":6,"remote":{"id": "document-remote-file", "unique_id":"document-remote"}}}}}""",
         )
 
         assertNull(TdlibMessageMapper.toMediaItem(missingFile))
-        assertNull(TdlibMessageMapper.toMediaItem(blankRemote))
+        val unknownUnique = TdlibMessageMapper.toMediaItem(blankRemote)!!
+        assertEquals("", unknownUnique.thumbnailRemoteUniqueId)
+        assertEquals("blank-file", unknownUnique.thumbnailRemoteFileId)
+        assertTrue(hasResolvableGalleryIdentity(unknownUnique))
+        assertFalse(hasCompleteGalleryIdentity(unknownUnique))
         assertTrue(isGalleryMessage(missingFile))
         assertFalse(isKnownNonGalleryMessage(missingFile))
     }
@@ -161,16 +209,16 @@ class TdlibMessageMapperTest {
     @Test
     fun `missing and null document thumbnails are valid absent variants`() {
         val nullThumbnail = JSONObject(
-            """{"chat_id":-100123,"id":48,"content":{"@type":"messageDocument","document":{"mime_type":"image/png","thumbnail":null,"document":{"id":6,"remote":{"unique_id":"document-remote"}}}}}""",
+            """{"chat_id":-100123,"id":48,"content":{"@type":"messageDocument","document":{"mime_type":"image/png","thumbnail":null,"document":{"id":6,"remote":{"id": "document-remote-file", "unique_id":"document-remote"}}}}}""",
         )
         val omittedThumbnail = JSONObject(
-            """{"chat_id":-100123,"id":49,"content":{"@type":"messageDocument","document":{"mime_type":"image/png","document":{"id":6,"remote":{"unique_id":"document-remote"}}}}}""",
+            """{"chat_id":-100123,"id":49,"content":{"@type":"messageDocument","document":{"mime_type":"image/png","document":{"id":6,"remote":{"id": "document-remote-file", "unique_id":"document-remote"}}}}}""",
         )
 
         listOf(nullThumbnail, omittedThumbnail).forEach { message ->
             val item = TdlibMessageMapper.toMediaItem(message)!!
             assertEquals(0, item.thumbnailFileId)
-            assertEquals("", item.thumbnailRemoteFileId)
+            assertEquals("", item.thumbnailRemoteUniqueId)
             assertTrue(hasCompleteGalleryIdentity(item))
         }
     }
@@ -180,22 +228,51 @@ class TdlibMessageMapperTest {
         val missingFullRemote = JSONObject(
             """
             {"chat_id":-100123,"id":46,"content":{"@type":"messagePhoto","photo":{"sizes":[
-              {"width":160,"height":160,"photo":{"id":1,"remote":{"unique_id":"small-remote"}}},
-              {"width":1280,"height":720,"photo":{"id":2,"remote":{"unique_id":""}}}
+              {"width":160,"height":160,"photo":{"id":1,"remote":{"id": "small-remote-file", "unique_id":"small-remote"}}},
+              {"width":1280,"height":720,"photo":{"id":2,"remote":{"id": "bad-file", "unique_id":" bad "}}}
             ]}}}
             """.trimIndent(),
         )
         val missingThumbnailRemote = JSONObject(
             """
             {"chat_id":-100123,"id":47,"content":{"@type":"messagePhoto","photo":{"sizes":[
-              {"width":160,"height":160,"photo":{"id":1,"remote":{"unique_id":""}}},
-              {"width":1280,"height":720,"photo":{"id":2,"remote":{"unique_id":"full-remote"}}}
+              {"width":160,"height":160,"photo":{"id":1,"remote":{"id": "bad-file", "unique_id":" bad "}}},
+              {"width":1280,"height":720,"photo":{"id":2,"remote":{"id": "full-remote-file", "unique_id":"full-remote"}}}
             ]}}}
             """.trimIndent(),
         )
 
         assertNull(TdlibMessageMapper.toMediaItem(missingFullRemote))
         assertNull(TdlibMessageMapper.toMediaItem(missingThumbnailRemote))
+    }
+
+    @Test
+    fun `unknown remote fields are retained for verified resolution`() {
+        val remoteIdOnly = JSONObject(
+            """
+            {"chat_id":-100123,"id":50,"content":{"@type":"messagePhoto","photo":{"sizes":[
+              {"width":160,"height":160,"photo":{"id":1,"remote":{"id":"thumb-remote-file","unique_id":"thumb-remote"}}},
+              {"width":1280,"height":720,"photo":{"id":0,"remote":{"id":"full-remote-file","unique_id":""}}}
+            ]}}}
+            """.trimIndent(),
+        )
+        val nativeOnly = JSONObject(
+            """{"chat_id":-100123,"id":51,"content":{"@type":"messageDocument","document":{"mime_type":"image/png","document":{"id":6,"remote":{"id":"","unique_id":""}}}}}""",
+        )
+
+        val partial = TdlibMessageMapper.toMediaItem(remoteIdOnly)!!
+        assertEquals(0, partial.tdlibFileId)
+        assertEquals("full-remote-file", partial.remoteFileId)
+        assertEquals("", partial.remoteUniqueId)
+        assertTrue(hasResolvableGalleryIdentity(partial))
+        assertFalse(hasCompleteGalleryIdentity(partial))
+
+        val native = TdlibMessageMapper.toMediaItem(nativeOnly)!!
+        assertEquals(6, native.tdlibFileId)
+        assertEquals("", native.remoteFileId)
+        assertEquals("", native.remoteUniqueId)
+        assertTrue(hasResolvableGalleryIdentity(native))
+        assertFalse(hasCompleteGalleryIdentity(native))
     }
 
     @Test

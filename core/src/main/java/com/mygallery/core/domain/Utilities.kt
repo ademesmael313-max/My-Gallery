@@ -1,5 +1,8 @@
 package com.mygallery.core.domain
 
+import com.mygallery.core.tdlib.isDownloadableRemoteId
+import com.mygallery.core.tdlib.isPersistentRemoteFileIdentity
+import com.mygallery.core.tdlib.isPersistentTdlibMessageId
 import java.io.File
 import java.nio.file.Files
 import java.util.Calendar
@@ -210,17 +213,27 @@ data class CleanerReview(
 }
 
 /**
- * A cache file is eligible for limit cleanup only when it has a cloud identity, is a real file
- * below TDLib's private files directory, and (when known) has the expected full-file size.
- * App-owned edited copies, portable restores, and arbitrary local paths never qualify.
+ * A cache file is eligible for limit cleanup only when its complete persistent identity is
+ * verified, it is a real file below TDLib's private files directory, and (when known) it has the
+ * expected full-file size. The native ID is process-local, but it must still be positive here so
+ * the candidate is the same verified gallery file identity used by download updates. Local
+ * copies, portable restores, incomplete identities, and arbitrary local paths never qualify.
  */
 fun isVerifiedCloudBackedCacheFile(
     remoteFileId: String,
     path: String?,
     tdlibFilesDirectory: File,
     expectedSize: Long = 0L,
+    remoteUniqueId: String = "",
+    chatId: Long = 0L,
+    messageId: Long = 0L,
+    tdlibFileId: Int = 0,
 ): Boolean {
-    if (remoteFileId.isBlank() || path.isNullOrBlank() || expectedSize < 0L) return false
+    if (path.isNullOrBlank() || expectedSize < 0L || chatId == 0L ||
+        !isPersistentTdlibMessageId(messageId) ||
+        !isPersistentRemoteFileIdentity(tdlibFileId, remoteFileId, remoteUniqueId) ||
+        !isDownloadableRemoteId(remoteFileId)
+    ) return false
     return try {
         if (Files.isSymbolicLink(File(path).toPath())) return false
         val file = File(path).canonicalFile
@@ -247,6 +260,26 @@ data class CacheCleanupCandidate(
     val path: String,
     val remoteFileId: String,
     val expectedSize: Long = 0L,
+    val remoteUniqueId: String = "",
+    val chatId: Long = 0L,
+    val messageId: Long = 0L,
+    val tdlibFileId: Int = 0,
+)
+
+/** Rechecks the complete candidate identity immediately before an Android cache deletion. */
+fun isVerifiedCloudBackedCacheFile(
+    candidate: CacheCleanupCandidate,
+    path: String?,
+    tdlibFilesDirectory: File,
+): Boolean = isVerifiedCloudBackedCacheFile(
+    remoteFileId = candidate.remoteFileId,
+    path = path,
+    tdlibFilesDirectory = tdlibFilesDirectory,
+    expectedSize = candidate.expectedSize,
+    remoteUniqueId = candidate.remoteUniqueId,
+    chatId = candidate.chatId,
+    messageId = candidate.messageId,
+    tdlibFileId = candidate.tdlibFileId,
 )
 
 data class CacheCleanupPlan(
@@ -269,27 +302,33 @@ fun planCacheCleanup(
     if (cacheLimitBytes == 0L || currentBytes <= cacheLimitBytes) {
         return CacheCleanupPlan(emptyList(), currentBytes)
     }
-    val selected = mutableListOf<String>()
-    val selectedPaths = mutableSetOf<String>()
-    var remaining = currentBytes
+    val candidatesByCanonicalPath = linkedMapOf<String, MutableList<CacheCleanupCandidate>>()
     for (candidate in candidates) {
         val canonicalPath = try {
             File(candidate.path).canonicalPath
         } catch (_: Exception) {
             continue
         }
-        if (canonicalPath in selectedPaths) continue
-        if (!isVerifiedCloudBackedCacheFile(
-                candidate.remoteFileId,
-                candidate.path,
-                tdlibFilesDirectory,
-                candidate.expectedSize,
-            )
+        candidatesByCanonicalPath.getOrPut(canonicalPath) { mutableListOf() } += candidate
+    }
+    val selected = mutableListOf<String>()
+    var remaining = currentBytes
+    for ((canonicalPath, pathCandidates) in candidatesByCanonicalPath) {
+        val first = pathCandidates.first()
+        val sameIdentity = pathCandidates.all {
+            it.remoteFileId == first.remoteFileId &&
+                it.remoteUniqueId == first.remoteUniqueId &&
+                it.chatId == first.chatId &&
+                it.messageId == first.messageId &&
+                it.tdlibFileId == first.tdlibFileId
+        }
+        if (!sameIdentity || pathCandidates.any {
+                !isVerifiedCloudBackedCacheFile(it, canonicalPath, tdlibFilesDirectory)
+            }
         ) continue
         val size = File(canonicalPath).length()
         if (size <= 0L) continue
-        selectedPaths += canonicalPath
-        selected += candidate.path
+        selected += first.path
         remaining = (remaining - size).coerceAtLeast(0L)
         if (remaining <= cacheLimitBytes) break
     }

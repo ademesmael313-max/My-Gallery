@@ -4,6 +4,8 @@ package com.mygallery.core.tdlib
 data class UploadedDocument(
     val messageId: Long,
     val fileId: Int,
-    val remoteFileId: String,
+    val remoteUniqueId: String,
     val byteCount: Long,
+    /** TDLib remote.id used by getRemoteFile; remoteUniqueId remains the matching key. */
+    val remoteFileId: String = "",
 )

@@ -34,6 +34,9 @@ data class VisibleMediaDownload(
     val thumbnailPath: String? = null,
     val chatId: Long = 0L,
     val messageId: Long = 0L,
+    val fullRemoteUniqueId: String = "",
+    val thumbnailRemoteUniqueId: String = "",
+    /** TDLib remote.id values used only for getRemoteFile resolution. */
     val fullRemoteFileId: String = "",
     val thumbnailRemoteFileId: String = "",
 )
@@ -64,6 +67,7 @@ data class SavedMessagesArchive(
     val messageId: Long,
     val reference: PortableArchiveReference,
     val byteCount: Long,
+    val remoteUniqueId: String = "",
     val remoteFileId: String = "",
 )
 
@@ -134,8 +138,12 @@ interface TdlibController {
 
     /** Identity-aware overload used by gallery callers; lightweight test doubles retain the old API. */
     suspend fun downloadOriginal(item: MediaItem): String? = when {
-        // A process-local numeric ID is never sufficient without a verified persistent identity.
-        isPersistentRemoteFileIdentity(item.tdlibFileId, item.remoteFileId) ->
+        // A process-local numeric ID is never sufficient without a verified remote.id identity.
+        isPersistentRemoteFileIdentity(
+            item.tdlibFileId,
+            item.remoteFileId,
+            item.remoteUniqueId,
+        ) && isDownloadableRemoteId(item.remoteFileId) ->
             downloadOriginalByRemoteId(item.remoteFileId)
         else -> null
     }
@@ -160,7 +168,7 @@ interface TdlibController {
         return block()
     }
 
-    /** Resolves a persistent remote unique ID when the process-local file ID is no longer known. */
+    /** Resolves TDLib remote.id when the process-local file ID is no longer known. */
     suspend fun downloadOriginalByRemoteId(remoteFileId: String): String? {
         throw UnsupportedOperationException("TDLib remote-ID download is not available.")
     }

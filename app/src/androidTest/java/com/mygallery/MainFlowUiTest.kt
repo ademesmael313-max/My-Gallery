@@ -107,7 +107,7 @@ class MainFlowUiTest {
         width = 100,
         height = 100,
         localPath = null,
-        remoteFileId = "remote-1",
+        remoteUniqueId = "remote-1",
         tdlibFileId = 1,
         mimeType = "image/jpeg",
         byteCount = 100L,
