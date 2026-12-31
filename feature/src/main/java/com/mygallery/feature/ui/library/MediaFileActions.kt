@@ -33,8 +33,7 @@ class MediaFileActions @Inject constructor(
             val file = File(path)
             if (isCompleteFile(file, item.byteCount)) return file
         }
-        if (item.tdlibFileId == 0) return null
-        val path = tdlibController.downloadOriginal(item.tdlibFileId) ?: return null
+        val path = tdlibController.downloadOriginal(item) ?: return null
         return File(path).takeIf { isCompleteFile(it, item.byteCount) }
     }
 

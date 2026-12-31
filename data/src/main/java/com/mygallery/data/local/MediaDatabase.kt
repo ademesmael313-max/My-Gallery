@@ -8,6 +8,10 @@ import androidx.room.TypeConverters
     entities = [
         MediaItemEntity::class,
         ChannelSyncStateEntity::class,
+        ChannelReconciliationPassEntity::class,
+        ChannelReconciliationCursorEntity::class,
+        ChannelReconciledMessageEntity::class,
+        LegacyMediaItemDuplicateEntity::class,
         BackupItemEntity::class,
         SearchHistoryEntity::class,
         PersonEntity::class,
@@ -15,7 +19,7 @@ import androidx.room.TypeConverters
         FaceCorrectionEntity::class,
         FaceIndexStateEntity::class,
     ],
-    version = 8,
+    version = 10,
     exportSchema = true,
 )
 @TypeConverters(MediaTypeConverters::class)

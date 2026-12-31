@@ -1,9 +1,11 @@
 package com.mygallery.tdlib
 
 import com.mygallery.core.domain.DownloadState
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -60,6 +62,38 @@ class TdlibMessageMapperTest {
         assertEquals("bWluaQ==", item.minithumbnail)
         assertEquals(20, item.minithumbnailWidth)
         assertTrue(item.isCompressedPhoto)
+        assertTrue(hasPersistentGalleryIdentity(item))
+        assertFalse(hasPersistentGalleryIdentity(item.copy(remoteFileId = "")))
+        assertFalse(hasPersistentGalleryIdentity(item.copy(thumbnailRemoteFileId = "")))
+        assertTrue(
+            hasPersistentGalleryIdentity(
+                item.copy(thumbnailFileId = 0, thumbnailRemoteFileId = ""),
+            ),
+        )
+        assertFalse(
+            hasPersistentGalleryIdentity(item.copy(tdlibFileId = 0, remoteFileId = "2")),
+        )
+        assertTrue(
+            hasResolvableGalleryIdentity(item.copy(tdlibFileId = 0, remoteFileId = "2")),
+        )
+        assertFalse(
+            hasCompleteGalleryIdentity(item.copy(tdlibFileId = 0, remoteFileId = "2")),
+        )
+        assertTrue(
+            hasPersistentGalleryIdentity(item.copy(tdlibFileId = 7, remoteFileId = "7")),
+        )
+        assertFalse(hasPersistentGalleryIdentity(item.copy(tdlibFileId = 0)))
+        assertTrue(hasResolvableGalleryIdentity(item.copy(tdlibFileId = 0)))
+        assertTrue(hasCompleteGalleryIdentity(item))
+        assertFalse(hasCompleteGalleryIdentity(item.copy(tdlibFileId = 0)))
+        assertFalse(
+            hasCompleteGalleryIdentity(item.copy(thumbnailFileId = 0)),
+        )
+        assertTrue(
+            hasCompleteGalleryIdentity(
+                item.copy(thumbnailFileId = 0, thumbnailRemoteFileId = ""),
+            ),
+        )
     }
 
     @Test
@@ -107,5 +141,99 @@ class TdlibMessageMapperTest {
         assertEquals(200, item.thumbnailHeight)
         assertEquals("original.png", item.fileName)
         assertFalse(item.isCompressedPhoto)
+    }
+
+    @Test
+    fun `malformed thumbnails are not treated as absent thumbnails`() {
+        val missingFile = JSONObject(
+            """{"chat_id":-100123,"id":44,"content":{"@type":"messageDocument","document":{"mime_type":"image/png","thumbnail":{},"document":{"id":6,"remote":{"unique_id":"document-remote"}}}}}""",
+        )
+        val blankRemote = JSONObject(
+            """{"chat_id":-100123,"id":45,"content":{"@type":"messageDocument","document":{"mime_type":"image/png","thumbnail":{"file":{"id":5,"remote":{"unique_id":""}}},"document":{"id":6,"remote":{"unique_id":"document-remote"}}}}}""",
+        )
+
+        assertNull(TdlibMessageMapper.toMediaItem(missingFile))
+        assertNull(TdlibMessageMapper.toMediaItem(blankRemote))
+        assertTrue(isGalleryMessage(missingFile))
+        assertFalse(isKnownNonGalleryMessage(missingFile))
+    }
+
+    @Test
+    fun `missing and null document thumbnails are valid absent variants`() {
+        val nullThumbnail = JSONObject(
+            """{"chat_id":-100123,"id":48,"content":{"@type":"messageDocument","document":{"mime_type":"image/png","thumbnail":null,"document":{"id":6,"remote":{"unique_id":"document-remote"}}}}}""",
+        )
+        val omittedThumbnail = JSONObject(
+            """{"chat_id":-100123,"id":49,"content":{"@type":"messageDocument","document":{"mime_type":"image/png","document":{"id":6,"remote":{"unique_id":"document-remote"}}}}}""",
+        )
+
+        listOf(nullThumbnail, omittedThumbnail).forEach { message ->
+            val item = TdlibMessageMapper.toMediaItem(message)!!
+            assertEquals(0, item.thumbnailFileId)
+            assertEquals("", item.thumbnailRemoteFileId)
+            assertTrue(hasCompleteGalleryIdentity(item))
+        }
+    }
+
+    @Test
+    fun `malformed selected photo variants are unmappable`() {
+        val missingFullRemote = JSONObject(
+            """
+            {"chat_id":-100123,"id":46,"content":{"@type":"messagePhoto","photo":{"sizes":[
+              {"width":160,"height":160,"photo":{"id":1,"remote":{"unique_id":"small-remote"}}},
+              {"width":1280,"height":720,"photo":{"id":2,"remote":{"unique_id":""}}}
+            ]}}}
+            """.trimIndent(),
+        )
+        val missingThumbnailRemote = JSONObject(
+            """
+            {"chat_id":-100123,"id":47,"content":{"@type":"messagePhoto","photo":{"sizes":[
+              {"width":160,"height":160,"photo":{"id":1,"remote":{"unique_id":""}}},
+              {"width":1280,"height":720,"photo":{"id":2,"remote":{"unique_id":"full-remote"}}}
+            ]}}}
+            """.trimIndent(),
+        )
+
+        assertNull(TdlibMessageMapper.toMediaItem(missingFullRemote))
+        assertNull(TdlibMessageMapper.toMediaItem(missingThumbnailRemote))
+    }
+
+    @Test
+    fun `message arrays never silently drop malformed entries`() {
+        val messages = JSONArray()
+            .put(JSONObject("{\"id\":1}"))
+            .put(JSONObject.NULL)
+
+        assertTrue(
+            runCatching { messages.messages() }.exceptionOrNull()
+                is IllegalArgumentException,
+        )
+    }
+
+    @Test
+    fun `unknown content is protected from non media cleanup`() {
+        val unknown = JSONObject("""{"content":{"@type":"messageFutureMedia"}}""")
+        assertFalse(isGalleryMessage(unknown))
+        assertFalse(isKnownNonGalleryMessage(unknown))
+
+        val text = JSONObject("""{"content":{"@type":"messageText"}}""")
+        assertTrue(isKnownNonGalleryMessage(text))
+        assertFalse(isGalleryMessage(text))
+
+        val malformedDocument = JSONObject("""{"content":{"@type":"messageDocument"}}""")
+        assertFalse(isGalleryMessage(malformedDocument))
+        assertFalse(isKnownNonGalleryMessage(malformedDocument))
+
+        val pdf = JSONObject(
+            """{"content":{"@type":"messageDocument","document":{"mime_type":"application/pdf"}}}""",
+        )
+        assertTrue(isKnownNonGalleryMessage(pdf))
+        assertFalse(isGalleryMessage(pdf))
+
+        val uppercaseImage = JSONObject(
+            """{"content":{"@type":"messageDocument","document":{"mime_type":"IMAGE/PNG"}}}""",
+        )
+        assertTrue(isGalleryMessage(uppercaseImage))
+        assertFalse(isKnownNonGalleryMessage(uppercaseImage))
     }
 }

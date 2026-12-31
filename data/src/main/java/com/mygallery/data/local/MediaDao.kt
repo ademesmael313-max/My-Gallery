@@ -6,8 +6,38 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Update
 import com.mygallery.core.domain.DownloadState
+import com.mygallery.core.tdlib.isLegacyNumericRemoteFileIdentity
+import com.mygallery.core.tdlib.isPersistentRemoteFileIdentity
+import com.mygallery.core.tdlib.isPersistentTdlibMessageId
+import com.mygallery.core.tdlib.isValidRemoteFileIdentity
+import com.mygallery.core.tdlib.isValidTdlibMessageId
+import com.mygallery.core.tdlib.parseRequestedCursors
 import kotlinx.coroutines.flow.Flow
+
+private fun MediaItemEntity.isProtectedLocalRow(): Boolean =
+    isLocalCopy || id.startsWith("local:") || id.startsWith("portable:")
+
+private fun MediaItemEntity.requireChannelRowIdentity(previous: MediaItemEntity?) {
+    require(!isProtectedLocalRow()) { "A local or portable row cannot be updated by channel reconciliation." }
+    require(chatId != 0L && isPersistentTdlibMessageId(messageId)) {
+        "A channel write requires a persistent chat and server message identity."
+    }
+    require(previous == null || previous.id == id) {
+        "The channel message would replace a cached row with a different stable ID."
+    }
+}
+
+private fun MediaItemEntity.hasPersistentChannelIdentity(): Boolean {
+    val thumbnailAbsent = thumbnailFileId == 0 && thumbnailRemoteFileId.isEmpty()
+    return isPersistentRemoteFileIdentity(tdlibFileId, remoteFileId) &&
+        (thumbnailAbsent || isPersistentRemoteFileIdentity(thumbnailFileId, thumbnailRemoteFileId))
+}
+
+private fun MediaItemEntity.hasCompleteChannelIdentity(): Boolean =
+    tdlibFileId > 0 && (thumbnailFileId > 0 || thumbnailFileId == 0 && thumbnailRemoteFileId.isEmpty()) &&
+        hasPersistentChannelIdentity()
 
 @Dao
 interface MediaDao {
@@ -276,26 +306,79 @@ interface MediaDao {
     @Query("SELECT * FROM media_items WHERE chat_id = :chatId")
     suspend fun itemsForChat(chatId: Long): List<MediaItemEntity>
 
-    @Query("SELECT * FROM media_items WHERE chat_id = :chatId AND message_id = :messageId LIMIT 1")
-    suspend fun findMessage(chatId: Long, messageId: Long): MediaItemEntity?
+    @Query("SELECT * FROM media_items WHERE chat_id = :chatId AND message_id = :messageId")
+    suspend fun findMessages(chatId: Long, messageId: Long): List<MediaItemEntity>
 
-    @Query("SELECT * FROM media_items WHERE tdlib_file_id = :fileId LIMIT 1")
-    suspend fun itemByFileId(fileId: Int): MediaItemEntity?
+    suspend fun findMessage(chatId: Long, messageId: Long): MediaItemEntity? {
+        val matches = findMessages(chatId, messageId)
+        require(matches.size <= 1) { "The channel message identity is ambiguous." }
+        return matches.singleOrNull()
+    }
 
-    @Query("SELECT * FROM media_items WHERE remote_file_id = :remoteId LIMIT 1")
-    suspend fun itemByRemoteFileId(remoteId: String): MediaItemEntity?
+    suspend fun itemByFileId(fileId: Int): MediaItemEntity? {
+        val matches = itemsByFileId(fileId)
+        require(matches.size <= 1) { "The numeric file ID is ambiguous." }
+        return matches.singleOrNull()
+    }
 
-    @Query("SELECT * FROM media_items WHERE thumbnail_file_id = :fileId LIMIT 1")
-    suspend fun itemByThumbnailFileId(fileId: Int): MediaItemEntity?
+    suspend fun itemByRemoteFileId(remoteId: String): MediaItemEntity? {
+        val matches = itemsByRemoteFileId(remoteId)
+        require(matches.size <= 1) { "The remote file ID is ambiguous." }
+        return matches.singleOrNull()
+    }
 
-    @Query("SELECT * FROM media_items WHERE thumbnail_remote_file_id = :remoteId LIMIT 1")
-    suspend fun itemByThumbnailRemoteFileId(remoteId: String): MediaItemEntity?
+    suspend fun itemByThumbnailFileId(fileId: Int): MediaItemEntity? {
+        val matches = itemsByThumbnailFileId(fileId)
+        require(matches.size <= 1) { "The thumbnail numeric file ID is ambiguous." }
+        return matches.singleOrNull()
+    }
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun replaceAll(items: List<MediaItemEntity>)
+    suspend fun itemByThumbnailRemoteFileId(remoteId: String): MediaItemEntity? {
+        val matches = itemsByThumbnailRemoteFileId(remoteId)
+        require(matches.size <= 1) { "The thumbnail remote file ID is ambiguous." }
+        return matches.singleOrNull()
+    }
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun replace(item: MediaItemEntity)
+    /** List forms let identity checks reject ambiguous rows instead of choosing an arbitrary one. */
+    @Query("SELECT * FROM media_items WHERE tdlib_file_id = :fileId")
+    suspend fun itemsByFileId(fileId: Int): List<MediaItemEntity>
+
+    @Query("SELECT * FROM media_items WHERE remote_file_id = :remoteId")
+    suspend fun itemsByRemoteFileId(remoteId: String): List<MediaItemEntity>
+
+    @Query("SELECT * FROM media_items WHERE thumbnail_file_id = :fileId")
+    suspend fun itemsByThumbnailFileId(fileId: Int): List<MediaItemEntity>
+
+    @Query("SELECT * FROM media_items WHERE thumbnail_remote_file_id = :remoteId")
+    suspend fun itemsByThumbnailRemoteFileId(remoteId: String): List<MediaItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMediaItem(item: MediaItemEntity)
+
+    @Update
+    suspend fun updateMediaItem(item: MediaItemEntity): Int
+
+    /** Update in place when possible; never use REPLACE on a row with related local data. */
+    suspend fun upsertMediaItem(item: MediaItemEntity) {
+        require(!item.isProtectedLocalRow()) { "Local copies must use insertLocalItem." }
+        val existing = itemById(item.id)
+        if (existing != null) {
+            require(
+                existing.chatId == item.chatId && existing.messageId == item.messageId &&
+                    !existing.isProtectedLocalRow(),
+            ) { "A different local item already uses this channel identity." }
+            require(updateMediaItem(item) == 1) {
+                "The channel item could not be updated without replacing it."
+            }
+            return
+        }
+        insertMediaItem(item)
+        val inserted = itemById(item.id)
+        require(
+            inserted != null && inserted.chatId == item.chatId && inserted.messageId == item.messageId &&
+                !inserted.isProtectedLocalRow(),
+        ) { "A different local item already uses this channel identity." }
+    }
 
     @Query("SELECT COUNT(*) FROM media_items")
     suspend fun count(): Int
@@ -315,33 +398,31 @@ interface MediaDao {
     )
     suspend fun updateEditDate(chatId: Long, messageId: Long, editDate: Long)
 
+    /** Stable row ID plus persistent remote ID prevents a reused numeric ID from updating another row. */
     @Query(
         "UPDATE media_items SET local_path = :path, download_state = :state, " +
+            "tdlib_file_id = CASE WHEN :fileId > 0 THEN :fileId ELSE tdlib_file_id END, " +
             "width = CASE WHEN :width > 0 THEN :width ELSE width END, " +
             "height = CASE WHEN :height > 0 THEN :height ELSE height END " +
-            "WHERE tdlib_file_id = :fileId",
+            "WHERE id = :itemId AND remote_file_id = :remoteId " +
+            "AND tdlib_file_id IN (0, :fileId) AND :fileId > 0 " +
+            "AND ((chat_id = 0 AND message_id = 0) OR " +
+            "(chat_id != 0 AND message_id > 0 AND message_id % 1048576 = 0 " +
+            "AND message_id <= 2251799813685248)) " +
+            "AND is_local_copy = 0 AND id NOT LIKE 'local:%' AND id NOT LIKE 'portable:%' " +
+            "AND NOT EXISTS (SELECT 1 FROM media_items " +
+            "WHERE id != :itemId AND (tdlib_file_id = :fileId OR thumbnail_file_id = :fileId OR " +
+            "remote_file_id = :remoteId OR thumbnail_remote_file_id = :remoteId))",
     )
-    suspend fun updateDownload(
+    suspend fun updateDownloadForIdentity(
+        itemId: String,
+        remoteId: String,
         fileId: Int,
         path: String?,
         state: DownloadState,
         width: Int,
         height: Int,
-    )
-
-    @Query(
-        "UPDATE media_items SET local_path = :path, download_state = :state, " +
-            "width = CASE WHEN :width > 0 THEN :width ELSE width END, " +
-            "height = CASE WHEN :height > 0 THEN :height ELSE height END " +
-            "WHERE remote_file_id = :remoteId",
-    )
-    suspend fun updateDownloadByRemoteId(
-        remoteId: String,
-        path: String?,
-        state: DownloadState,
-        width: Int,
-        height: Int,
-    )
+    ): Int
 
     @Query("UPDATE media_items SET local_path = NULL, download_state = 'NOT_DOWNLOADED' WHERE local_path = :path")
     suspend fun clearLocalPath(path: String)
@@ -355,39 +436,127 @@ interface MediaDao {
         clearThumbnailPath(path)
     }
 
-    @Query("UPDATE media_items SET download_state = :state WHERE tdlib_file_id = :fileId")
-    suspend fun markDownloadFailed(fileId: Int, state: DownloadState)
+    @Query(
+        "UPDATE media_items SET download_state = :state " +
+            "WHERE id = :itemId AND remote_file_id = :remoteId AND tdlib_file_id = :fileId " +
+            "AND :fileId > 0 AND ((chat_id = 0 AND message_id = 0) OR " +
+            "(chat_id != 0 AND message_id > 0 AND message_id % 1048576 = 0 " +
+            "AND message_id <= 2251799813685248)) " +
+            "AND is_local_copy = 0 AND id NOT LIKE 'local:%' AND id NOT LIKE 'portable:%'",
+    )
+    suspend fun markDownloadFailedForIdentity(
+        itemId: String,
+        remoteId: String,
+        fileId: Int,
+        state: DownloadState,
+    ): Int
 
     @Query(
         "UPDATE media_items SET thumbnail_path = :path, thumbnail_download_state = :state, " +
+            "thumbnail_file_id = CASE WHEN :fileId > 0 THEN :fileId ELSE thumbnail_file_id END, " +
             "thumbnail_width = CASE WHEN :width > 0 THEN :width ELSE thumbnail_width END, " +
             "thumbnail_height = CASE WHEN :height > 0 THEN :height ELSE thumbnail_height END " +
-            "WHERE thumbnail_file_id = :fileId",
+            "WHERE id = :itemId AND thumbnail_remote_file_id = :remoteId " +
+            "AND thumbnail_file_id IN (0, :fileId) AND :fileId > 0 " +
+            "AND ((chat_id = 0 AND message_id = 0) OR " +
+            "(chat_id != 0 AND message_id > 0 AND message_id % 1048576 = 0 " +
+            "AND message_id <= 2251799813685248)) " +
+            "AND is_local_copy = 0 AND id NOT LIKE 'local:%' AND id NOT LIKE 'portable:%' " +
+            "AND NOT EXISTS (SELECT 1 FROM media_items " +
+            "WHERE id != :itemId AND (tdlib_file_id = :fileId OR thumbnail_file_id = :fileId OR " +
+            "remote_file_id = :remoteId OR thumbnail_remote_file_id = :remoteId))",
     )
-    suspend fun updateThumbnailDownload(
+    suspend fun updateThumbnailDownloadForIdentity(
+        itemId: String,
+        remoteId: String,
         fileId: Int,
         path: String?,
         state: DownloadState,
         width: Int,
         height: Int,
-    )
+    ): Int
 
     @Query(
-        "UPDATE media_items SET thumbnail_path = :path, thumbnail_download_state = :state, " +
-            "thumbnail_width = CASE WHEN :width > 0 THEN :width ELSE thumbnail_width END, " +
-            "thumbnail_height = CASE WHEN :height > 0 THEN :height ELSE thumbnail_height END " +
-            "WHERE thumbnail_remote_file_id = :remoteId",
+        "UPDATE media_items SET thumbnail_download_state = :state " +
+            "WHERE id = :itemId AND thumbnail_remote_file_id = :remoteId " +
+            "AND thumbnail_file_id = :fileId AND :fileId > 0 " +
+            "AND ((chat_id = 0 AND message_id = 0) OR " +
+            "(chat_id != 0 AND message_id > 0 AND message_id % 1048576 = 0 " +
+            "AND message_id <= 2251799813685248)) " +
+            "AND is_local_copy = 0 AND id NOT LIKE 'local:%' AND id NOT LIKE 'portable:%'",
     )
-    suspend fun updateThumbnailDownloadByRemoteId(
+    suspend fun markThumbnailDownloadFailedForIdentity(
+        itemId: String,
         remoteId: String,
-        path: String?,
+        fileId: Int,
         state: DownloadState,
-        width: Int,
-        height: Int,
-    )
+    ): Int
 
-    @Query("UPDATE media_items SET thumbnail_download_state = :state WHERE thumbnail_file_id = :fileId")
-    suspend fun markThumbnailDownloadFailed(fileId: Int, state: DownloadState)
+    /**
+     * Applies both variants of one file update atomically. Any identity mismatch or zero-row
+     * update throws, which makes Room roll back the other variant as well.
+     */
+    @Transaction
+    suspend fun applyDownloadForIdentity(
+        fullUpdate: MediaDownloadUpdate?,
+        thumbnailUpdate: MediaDownloadUpdate?,
+    ): Boolean {
+        val updates = listOfNotNull(fullUpdate, thumbnailUpdate)
+        require(updates.isNotEmpty()) { "A file update must contain a gallery variant." }
+        val first = updates.first()
+        require(updates.all {
+            it.itemId == first.itemId && it.remoteFileId == first.remoteFileId &&
+                it.fileId == first.fileId
+        }) { "Full and thumbnail updates must describe the same file identity." }
+        require(updates.all { isPersistentRemoteFileIdentity(it.fileId, it.remoteFileId) }) {
+            "A gallery download update requires a persistent native/remote identity pair."
+        }
+        val current = itemById(first.itemId) ?: error("The gallery row is missing.")
+        require(
+            current.chatId == 0L && current.messageId == 0L ||
+                current.chatId != 0L && isPersistentTdlibMessageId(current.messageId),
+        ) { "A partial channel identity cannot be updated by a file response." }
+        fullUpdate?.let { update ->
+            require(
+                current.remoteFileId == update.remoteFileId &&
+                    (current.tdlibFileId == 0 || current.tdlibFileId == update.fileId) &&
+                    isValidRemoteFileIdentity(current.tdlibFileId, current.remoteFileId) &&
+                    !isLegacyNumericRemoteFileIdentity(current.tdlibFileId, current.remoteFileId),
+            ) { "The cached full-file identity is not resolvable or has changed." }
+        }
+        thumbnailUpdate?.let { update ->
+            require(
+                current.thumbnailRemoteFileId == update.remoteFileId &&
+                    (current.thumbnailFileId == 0 || current.thumbnailFileId == update.fileId) &&
+                    isValidRemoteFileIdentity(current.thumbnailFileId, current.thumbnailRemoteFileId) &&
+                    !isLegacyNumericRemoteFileIdentity(
+                        current.thumbnailFileId,
+                        current.thumbnailRemoteFileId,
+                    ),
+            ) { "The cached thumbnail identity is not resolvable or has changed." }
+        }
+
+        var applied = false
+        fullUpdate?.let { update ->
+            check(
+                updateDownloadForIdentity(
+                    update.itemId, update.remoteFileId, update.fileId, update.path,
+                    update.state, update.width, update.height,
+                ) == 1,
+            ) { "The full file identity changed before it could be applied." }
+            applied = true
+        }
+        thumbnailUpdate?.let { update ->
+            check(
+                updateThumbnailDownloadForIdentity(
+                    update.itemId, update.remoteFileId, update.fileId, update.path,
+                    update.state, update.width, update.height,
+                ) == 1,
+            ) { "The thumbnail identity changed before it could be applied." }
+            applied = true
+        }
+        return applied
+    }
 
     @Query("SELECT * FROM backup_items ORDER BY updated_at DESC")
     fun observeBackups(): Flow<List<BackupItemEntity>>
@@ -425,6 +594,372 @@ interface MediaDao {
     @Query("DELETE FROM channel_sync_state")
     suspend fun clearSyncStates()
 
+    @Query("SELECT * FROM channel_reconciliation_pass WHERE chat_id = :chatId")
+    suspend fun reconciliationPass(chatId: Long): ChannelReconciliationPassEntity?
+
+    /** Invalidate a pass before a live write can make its observation snapshot stale. */
+    @Query(
+        "UPDATE channel_reconciliation_pass SET status = 'DIRTY', " +
+            "error = 'Channel changed during reconciliation', updated_at = :updatedAt " +
+            "WHERE chat_id = :chatId AND status IN ('RUNNING', 'ERROR')",
+    )
+    suspend fun markReconciliationDirty(chatId: Long, updatedAt: Long): Int
+
+    @Query("SELECT * FROM channel_reconciliation_cursor WHERE chat_id = :chatId")
+    suspend fun reconciliationCursors(chatId: Long): List<ChannelReconciliationCursorEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun replaceReconciliationPass(state: ChannelReconciliationPassEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun replaceReconciliationCursor(state: ChannelReconciliationCursorEntity)
+
+    /** Resume only the exact saved state; a concurrent dirty invalidation wins. */
+    @Transaction
+    suspend fun resumeReconciliation(
+        chatId: Long,
+        passId: String,
+        expectedStatus: String,
+        expectedUpdatedAt: Long,
+    ): ChannelReconciliationPassEntity {
+        require(chatId != 0L)
+        val current = reconciliationPass(chatId) ?: error("Reconciliation pass is missing.")
+        require(
+            current.passId == passId && current.updatedAt == expectedUpdatedAt &&
+                current.status == expectedStatus && current.status in setOf("RUNNING", "ERROR"),
+        ) { "The reconciliation pass changed before it could be resumed." }
+        val resumed = current.copy(
+            status = "RUNNING",
+            error = "",
+            updatedAt = System.currentTimeMillis(),
+        )
+        replaceReconciliationPass(resumed)
+        return resumed
+    }
+
+    /** Persist an attempted cursor before network I/O so an interrupted page cannot be skipped. */
+    @Transaction
+    suspend fun recordReconciliationRequest(
+        chatId: Long,
+        passId: String,
+        filter: String,
+        expectedNextFromMessageId: Long,
+        expectedRequestedCursors: String,
+        requestedCursors: String,
+    ) {
+        require(chatId != 0L && isValidTdlibMessageId(expectedNextFromMessageId))
+        parseRequestedCursors(expectedRequestedCursors)
+        parseRequestedCursors(requestedCursors)
+        val pass = reconciliationPass(chatId) ?: error("Reconciliation pass is missing.")
+        require(pass.passId == passId && pass.status == "RUNNING")
+        val cursor = reconciliationCursors(chatId).firstOrNull { it.filter == filter }
+            ?: error("Reconciliation cursor is missing.")
+        require(cursor.passId == passId && !cursor.complete)
+        require(
+            cursor.nextFromMessageId == expectedNextFromMessageId &&
+                cursor.requestedCursors == expectedRequestedCursors,
+        ) { "Reconciliation cursor changed before the request was recorded." }
+        replaceReconciliationCursor(
+            cursor.copy(
+                requestedCursors = requestedCursors,
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertReconciledMessage(message: ChannelReconciledMessageEntity)
+
+    @Query("UPDATE channel_reconciled_messages SET is_media = 1 WHERE pass_id = :passId AND chat_id = :chatId AND message_id = :messageId")
+    suspend fun markReconciledMessageMedia(passId: String, chatId: Long, messageId: Long)
+
+    @Query("DELETE FROM channel_reconciled_messages WHERE pass_id = :passId")
+    suspend fun deleteReconciledMessages(passId: String)
+
+    @Query("DELETE FROM channel_reconciliation_cursor WHERE chat_id = :chatId")
+    suspend fun deleteReconciliationCursors(chatId: Long)
+
+    @Query("DELETE FROM channel_reconciliation_pass")
+    suspend fun clearReconciliationPasses()
+
+    @Query("DELETE FROM channel_reconciliation_cursor")
+    suspend fun clearAllReconciliationCursors()
+
+    @Query("DELETE FROM channel_reconciled_messages")
+    suspend fun clearAllReconciledMessages()
+
+    /** Starts a fresh snapshot only when no unfinished pass exists. */
+    @Transaction
+    suspend fun startReconciliation(chatId: Long, passId: String, filters: List<String>) {
+        require(chatId != 0L && passId.isNotBlank())
+        require(
+            filters.isNotEmpty() && filters.size == filters.toSet().size &&
+                filters.all { it.isNotBlank() },
+        )
+        reconciliationPass(chatId)?.let { deleteReconciledMessages(it.passId) }
+        deleteReconciliationCursors(chatId)
+        replaceReconciliationPass(
+            ChannelReconciliationPassEntity(
+                chatId = chatId,
+                passId = passId,
+                status = "RUNNING",
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+        filters.forEach { filter ->
+            replaceReconciliationCursor(
+                ChannelReconciliationCursorEntity(
+                    chatId = chatId,
+                    filter = filter,
+                    passId = passId,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    /** Indexes one page, its observed IDs, and its cursor in one transaction. */
+    @Transaction
+    suspend fun saveReconciliationPage(
+        chatId: Long,
+        passId: String,
+        filter: String,
+        requestedFromMessageId: Long,
+        items: List<MediaItemEntity>,
+        seenMessages: List<ChannelReconciledMessageEntity>,
+        nextCursor: Long,
+        complete: Boolean,
+        requestedCursors: String,
+    ) {
+        require(chatId != 0L && isValidTdlibMessageId(requestedFromMessageId))
+        require(nextCursor == 0L || isPersistentTdlibMessageId(nextCursor))
+        parseRequestedCursors(requestedCursors)
+        val pass = reconciliationPass(chatId) ?: error("Reconciliation pass is missing.")
+        require(pass.passId == passId && pass.status == "RUNNING")
+        require(seenMessages.all { it.passId == passId && it.chatId == chatId })
+        require(seenMessages.all { isPersistentTdlibMessageId(it.messageId) })
+        require(seenMessages.size == seenMessages.map { it.messageId }.toSet().size)
+        require(items.all { it.hasCompleteChannelIdentity() })
+        require((nextCursor == 0L) == complete)
+        val observedMediaIds = seenMessages.filter { it.isMedia }.map { it.messageId }.toSet()
+        require(items.all { it.chatId == chatId && it.messageId in observedMediaIds })
+        val cursor = reconciliationCursors(chatId).firstOrNull { it.filter == filter }
+            ?: error("Reconciliation cursor is missing.")
+        parseRequestedCursors(cursor.requestedCursors)
+        require(cursor.passId == passId && cursor.nextFromMessageId == requestedFromMessageId)
+        require(cursor.requestedCursors == requestedCursors) {
+            "Reconciliation cursor changed while the page was being committed."
+        }
+        val previous = itemsForChat(chatId).associateBy { it.messageId }
+        items.mapNotNull {
+            val prior = previous[it.messageId]
+            if (prior?.isProtectedLocalRow() == true) return@mapNotNull null
+            it.requireChannelRowIdentity(prior)
+            it.withPreservedDownload(prior, clearFailedDownloadStates = true)
+        }.forEach { upsertMediaItem(it) }
+        seenMessages.forEach { seen ->
+            insertReconciledMessage(seen)
+            // If concurrent edits produce both observations, retain media evidence and let a
+            // later complete pass make the final decision; never delete on ambiguous evidence.
+            if (seen.isMedia) markReconciledMessageMedia(passId, chatId, seen.messageId)
+        }
+        replaceReconciliationCursor(
+            cursor.copy(
+                nextFromMessageId = nextCursor,
+                complete = complete,
+                requestedCursors = requestedCursors,
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    /**
+     * Deletes only database rows after both filters have completed without an error. Local trash,
+     * lock, favorite, and active-capsule decisions are retained until an explicit user action;
+     * local edited copies are never channel reconciliation candidates.
+     */
+    @Transaction
+    suspend fun finalizeReconciliation(
+        chatId: Long,
+        passId: String,
+        filters: List<String>,
+        confirmedRemovalMessageIds: List<Long>,
+        expectedPassUpdatedAt: Long,
+    ) {
+        require(chatId != 0L)
+        require(filters.isNotEmpty() && filters.size == filters.toSet().size)
+        require(
+            confirmedRemovalMessageIds.size == confirmedRemovalMessageIds.toSet().size &&
+                confirmedRemovalMessageIds.all(::isPersistentTdlibMessageId),
+        )
+        val pass = reconciliationPass(chatId) ?: error("Reconciliation pass is missing.")
+        require(
+            pass.passId == passId && pass.status == "RUNNING" && pass.error.isEmpty() &&
+                pass.updatedAt == expectedPassUpdatedAt,
+        )
+        val cursors = reconciliationCursors(chatId)
+        require(cursors.size == filters.size && cursors.all {
+            it.passId == passId && it.complete && it.nextFromMessageId == 0L && it.filter in filters
+        })
+        require(cursors.map { it.filter }.toSet() == filters.toSet())
+        cursors.forEach { parseRequestedCursors(it.requestedCursors) }
+        // The controller verifies every candidate with getMessage before finalization. Restrict
+        // deletion to that explicit set so a row inserted or changed after the candidate query is
+        // retained for a later pass rather than removed by an stale allowlist.
+        confirmedRemovalMessageIds.chunked(500).forEach { messageIds ->
+            deleteMissingChannelMedia(chatId, passId, messageIds)
+        }
+        replaceReconciliationPass(
+            pass.copy(status = "COMPLETE", error = "", updatedAt = System.currentTimeMillis()),
+        )
+        deleteReconciledMessages(passId)
+        deleteReconciliationCursors(chatId)
+    }
+
+    /** Rows which would be removed if their current remote state is confirmed missing/non-media. */
+    @Query(
+        "SELECT * FROM media_items WHERE chat_id = :chatId AND is_local_copy = 0 " +
+            "AND message_id > 0 AND message_id % 1048576 = 0 " +
+            "AND message_id <= 2251799813685248 " +
+            "AND id NOT LIKE 'local:%' AND id NOT LIKE 'portable:%' " +
+            "AND trashed_at = 0 AND is_locked = 0 AND is_favorite = 0 " +
+            "AND capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + " +
+            "CAST(substr(strftime('%f', 'now'), 4) AS INTEGER)) " +
+            "AND message_id NOT IN (SELECT message_id FROM channel_reconciled_messages " +
+            "WHERE pass_id = :passId AND chat_id = :chatId AND is_media = 1)",
+    )
+    suspend fun reconciliationDeletionCandidates(chatId: Long, passId: String): List<MediaItemEntity>
+
+    /** Adds a fresh getMessage observation without changing the pass's paging cursors. */
+    @Transaction
+    suspend fun recordReconciliationObservation(
+        chatId: Long,
+        passId: String,
+        messageId: Long,
+        item: MediaItemEntity?,
+        isMedia: Boolean,
+    ) {
+        require(chatId != 0L)
+        val pass = reconciliationPass(chatId) ?: error("Reconciliation pass is missing.")
+        require(pass.passId == passId && pass.status == "RUNNING")
+        require(isPersistentTdlibMessageId(messageId) && (item == null || isMedia))
+        require(
+            item == null || item.chatId == chatId && item.messageId == messageId,
+        ) { "The observed message identity does not match its row." }
+        require(item == null || item.hasCompleteChannelIdentity()) {
+            "An observed gallery row requires complete persistent identities."
+        }
+        insertReconciledMessage(
+            ChannelReconciledMessageEntity(
+                passId = passId,
+                chatId = chatId,
+                messageId = messageId,
+                isMedia = isMedia,
+            ),
+        )
+        if (isMedia) markReconciledMessageMedia(passId, chatId, messageId)
+        if (item != null) {
+            val previous = findMessage(chatId, messageId)
+            if (previous?.isProtectedLocalRow() != true) {
+                item.requireChannelRowIdentity(previous)
+                upsertMediaItem(
+                    item.withPreservedDownload(
+                        previous,
+                        clearFailedDownloadStates = true,
+                    ),
+                )
+            }
+        }
+    }
+
+    @Query(
+        "DELETE FROM media_items WHERE chat_id = :chatId AND is_local_copy = 0 " +
+            "AND message_id > 0 AND message_id % 1048576 = 0 " +
+            "AND message_id <= 2251799813685248 " +
+            "AND id NOT LIKE 'local:%' AND id NOT LIKE 'portable:%' " +
+            "AND trashed_at = 0 AND is_locked = 0 AND is_favorite = 0 " +
+            "AND message_id IN (:messageIds) " +
+            "AND capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + " +
+            "CAST(substr(strftime('%f', 'now'), 4) AS INTEGER)) " +
+            "AND message_id NOT IN (SELECT message_id FROM channel_reconciled_messages " +
+            "WHERE pass_id = :passId AND chat_id = :chatId AND is_media = 1) " +
+            "AND EXISTS (SELECT 1 FROM channel_reconciled_messages verified " +
+            "WHERE verified.pass_id = :passId AND verified.chat_id = :chatId " +
+            "AND verified.message_id = media_items.message_id AND verified.is_media = 0)",
+    )
+    suspend fun deleteMissingChannelMedia(chatId: Long, passId: String, messageIds: List<Long>)
+
+    /** Refreshes native IDs while preserving independent local files and user state. */
+    @Transaction
+    suspend fun refreshMessage(
+        chatId: Long,
+        messageId: Long,
+        item: MediaItemEntity,
+        preserveMissingIdentity: Boolean = true,
+        expectedRowMissing: Boolean = false,
+        expectedRowItemId: String? = null,
+        expectedRowFullFileId: Int? = null,
+        expectedRowFullRemoteFileId: String? = null,
+        expectedRowThumbnailFileId: Int? = null,
+        expectedRowThumbnailRemoteFileId: String? = null,
+        expectedRowSnapshot: MediaItemEntity? = null,
+    ): MediaItemEntity {
+        require(chatId != 0L && isPersistentTdlibMessageId(messageId))
+        require(item.chatId == chatId && item.messageId == messageId) {
+            "The refreshed message identity does not match its row."
+        }
+        if (!preserveMissingIdentity) require(item.hasCompleteChannelIdentity()) {
+            "A strict refresh requires complete persistent gallery identities."
+        }
+        val previous = findMessage(chatId, messageId)
+        if (previous?.isProtectedLocalRow() == true) {
+            throw IllegalStateException("A local or portable row cannot be refreshed by channel reconciliation.")
+        }
+        // The caller captured this identity before getMessage. Recheck it in the same transaction
+        // so a concurrent refresh cannot be overwritten by a stale response. A partial snapshot
+        // is invalid: nullable zero/blank values are real identities, not optional guards.
+        require(
+            previous.matchesExpectedRowSnapshot(
+                expectedRowMissing = expectedRowMissing,
+                expectedRowItemId = expectedRowItemId,
+                expectedRowFullFileId = expectedRowFullFileId,
+                expectedRowFullRemoteFileId = expectedRowFullRemoteFileId,
+                expectedRowThumbnailFileId = expectedRowThumbnailFileId,
+                expectedRowThumbnailRemoteFileId = expectedRowThumbnailRemoteFileId,
+                expectedRowSnapshot = expectedRowSnapshot,
+            ),
+        ) { "The cached row changed before its download refresh could be applied." }
+        item.requireChannelRowIdentity(previous)
+        val pass = reconciliationPass(chatId)
+        when {
+            previous == null || pass?.status == "ERROR" -> {
+                // A new row was not necessarily present in the active observation snapshot.
+                // Error-state refreshes also cannot be trusted as part of the saved snapshot.
+                markReconciliationDirty(chatId, System.currentTimeMillis())
+            }
+            pass?.status == "RUNNING" -> {
+                // A pre-download refresh can change the remote identity of an existing row. Keep
+                // that row as observed media so finalization cannot delete it using stale evidence.
+                insertReconciledMessage(
+                    ChannelReconciledMessageEntity(
+                        passId = pass.passId,
+                        chatId = chatId,
+                        messageId = messageId,
+                        isMedia = true,
+                    ),
+                )
+                markReconciledMessageMedia(pass.passId, chatId, messageId)
+            }
+        }
+        val merged = item.withPreservedDownload(
+            previous,
+            clearFailedDownloadStates = true,
+            preserveMissingIdentity = preserveMissingIdentity,
+        )
+        upsertMediaItem(merged)
+        return merged
+    }
+
     @Query("DELETE FROM backup_items")
     suspend fun clearBackups()
 
@@ -437,8 +972,16 @@ interface MediaDao {
         nextCursor: Long?,
         complete: Boolean,
     ) {
+        require(chatId != 0L)
+        require(nextCursor == null || isValidTdlibMessageId(nextCursor))
+        markReconciliationDirty(chatId, System.currentTimeMillis())
         val previous = itemsForChat(chatId).associateBy { it.messageId }
-        replaceAll(items.map { it.withPreservedDownload(previous[it.messageId]) })
+        items.mapNotNull {
+            val prior = previous[it.messageId]
+            if (prior?.isProtectedLocalRow() == true) return@mapNotNull null
+            it.requireChannelRowIdentity(prior)
+            it.withPreservedDownload(prior)
+        }.forEach { upsertMediaItem(it) }
         if (nextCursor != null) {
             replaceSyncState(
                 ChannelSyncStateEntity(
@@ -453,18 +996,37 @@ interface MediaDao {
 
     /** Inserts a live message, updates edited metadata, or removes a no-longer-media message. */
     @Transaction
-    suspend fun saveLiveMessage(chatId: Long, messageId: Long, item: MediaItemEntity?) {
-        if (item == null) {
-            deleteMessage(chatId, messageId)
-            return
+    suspend fun saveLiveMessage(chatId: Long, messageId: Long, item: MediaItemEntity?): Boolean {
+        require(chatId != 0L && isPersistentTdlibMessageId(messageId))
+        require(item == null || item.chatId == chatId && item.messageId == messageId) {
+            "The live message identity does not match its row."
         }
-        replace(item.withPreservedDownload(findMessage(chatId, messageId)))
+        val invalidatedPass = markReconciliationDirty(chatId, System.currentTimeMillis()) > 0
+        // A non-media edit or delete update is not permission to remove a row. The next complete
+        // reconciliation pass owns that cleanup and protects local-only edited copies.
+        if (item == null) return invalidatedPass
+        require(item.hasCompleteChannelIdentity()) {
+            "A live gallery update requires complete persistent identities."
+        }
+        val previous = findMessage(chatId, messageId)
+        if (previous?.isProtectedLocalRow() == true) return invalidatedPass
+        item.requireChannelRowIdentity(previous)
+        upsertMediaItem(
+            item.withPreservedDownload(
+                previous,
+                clearFailedDownloadStates = true,
+            ),
+        )
+        return invalidatedPass
     }
 
     @Transaction
     suspend fun clearCache() {
         clearMedia()
         clearSyncStates()
+        clearReconciliationPasses()
+        clearAllReconciliationCursors()
+        clearAllReconciledMessages()
         clearBackups()
         clearSearchHistory()
     }

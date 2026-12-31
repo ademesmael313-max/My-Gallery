@@ -2,8 +2,12 @@ package com.mygallery.core.tdlib
 
 /**
  * Pages through TDLib getChatHistory, whose responses do not contain a next-cursor field.
- * Each nonempty response starts at the requested message inclusively, so its last message ID is
- * the next cursor. Empty and repeated cursors finish paging; a requested cursor is never reused.
+ * Offset zero returns messages older than the requested anchor, so the last message ID is the next
+ * cursor. Request and response cursors use TDLib's server-boundary representation. An empty page
+ * is a best-effort end for archive listing, not proof that no older messages exist: pinned TDLib
+ * can return one during a getHistory/deleteMessages race. Callers requiring complete reconciliation
+ * must use a response-provided cursor and verify candidates separately. A repeated nonzero cursor
+ * fails instead of returning partial history.
  */
 suspend fun <T> paginateGetChatHistory(
     fetchPage: suspend (cursor: Long) -> List<T>,
@@ -16,16 +20,33 @@ suspend fun <T> paginateGetChatHistory(
     var cursor = 0L
     var pageCount = 0
     while (true) {
-        if (!requestedCursors.add(cursor)) return
+        val requestCursor = nextTdlibServerMessageId(cursor)
+        check(requestedCursors.add(requestCursor)) {
+            "Chat history cursor did not advance; partial history cannot be accepted."
+        }
         if (pageCount >= maxPages) {
             throw IllegalStateException("Chat history exceeded the pagination safety limit.")
         }
         pageCount++
-        val messages = fetchPage(cursor)
+        val messages = fetchPage(requestCursor)
+        // getChatHistory returns Messages, not FoundChatMessages: there is no response cursor to
+        // follow. An empty unfiltered page therefore ends ordinary paging; filtered search uses
+        // resolveReconciliationCursor and may instead receive a nonzero continuation cursor.
         if (messages.isEmpty()) return
+        val messageIds = messages.map(messageId)
+        require(messageIds.all { it != 0L && isValidTdlibMessageId(it) }) {
+            "Chat history contains an invalid message ID."
+        }
+        val lastMessageId = messageIds.last()
+        val nextCursor = nextTdlibServerMessageId(lastMessageId)
+        val position = resolveHistoryCursor(
+            nextFromMessageId = nextCursor,
+            messageCount = messages.size,
+            cursorAlreadyRequested = nextCursor in requestedCursors,
+        )
+        // Do not expose a malformed/repeated page as a successful partial result.
         onPage(messages)
-        val nextCursor = messages.last().let(messageId)
-        if (nextCursor == 0L || nextCursor == cursor) return
-        cursor = nextCursor
+        if (position.complete) return
+        cursor = position.nextFromMessageId
     }
 }

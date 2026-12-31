@@ -18,16 +18,16 @@ Phase 12 security/privacy hardening and its remaining device gates are documente
 | --- | --- |
 | `app` | Application/activity entry point, build-time local configuration, Hilt binding, official JSONJava TDLib implementation, message mapping, and background sync/downloads |
 | `core` | Domain models, connectivity contract, TDLib state/sync contracts, color/typography/shape/spacing/motion tokens, and Material 3 themes |
-| `data` | Room v7 database/DAO/entities/migrations, encrypted People/face records, countable Paging repository, timeline metadata, backup records, durable recent searches, and Android connectivity implementation |
+| `data` | Room v10 database/DAO/entities/migrations, including legacy duplicate recovery, encrypted People/face records, countable Paging repository, timeline metadata, backup records, durable recent searches, and Android connectivity implementation |
 | `feature` | Animated login, adaptive navigation, timeline/detail screens, smart search/filter chips/recents/suggestions, albums, favorites, memories, backup/library controls, biometric lock, trash, editor, sharing/downloads, MVVM ViewModels, gestures/selection, and UI states |
 
 The project uses Kotlin, Compose, Material 3, dynamic color on supported devices, minSdk 26,
 MVVM/UDF-style state flows, Coroutines/Flow, Hilt, Room, Paging 3, Coil 3, type-safe Navigation
-Compose, and `SharedTransitionLayout`. Background synchronization uses the application
-coroutine scope and persists its cursors in Room; channel-history synchronization is not claimed as
-WorkManager/process-death recovery. The device-backup queue separately uses durable Room state and
-WorkManager restart/backoff recovery. The performance target remains 60/120 fps with 20,000+ photos
-and is not measured yet.
+Compose, and `SharedTransitionLayout`. Channel history uses WorkManager with durable Room pass,
+cursor, and observed-message state; the application coroutine scope handles live updates and
+downloads. Process-death and device verification remain pending. The device-backup queue separately
+uses durable Room state and WorkManager restart/backoff recovery. The performance target remains
+60/120 fps with 20,000+ photos and is not measured yet.
 
 ## Phase 0 foundation
 
@@ -49,8 +49,11 @@ and is not measured yet.
 - Animated phone, code, and 2FA password login screens.
 - Invite-link resolution with direct joining when TDLib reports no pre-join chat access, and a
   membership-error fallback for visible chats.
-- Resumable background `searchChatMessages` passes for photos and image documents, with Room
-  cursors committed after successful batches.
+- Resumable WorkManager `searchChatMessages` passes for photos and image documents, with attempted
+  cursors persisted before requests, normalized to TDLib server-ID boundaries, and each observed
+  page committed transactionally. Ordinary Saved Messages history uses exclusive offset-zero
+  anchors; repeated or boundary-colliding cursors fail closed instead of authorizing partial
+  reconciliation or deletion.
 - Message ID, native file ID, remote unique file ID, date/edit date, size, dimensions, caption,
   album ID, MIME type, local path, and download state in Room v2.
 - Live new, edited, deleted, and file-completion updates.

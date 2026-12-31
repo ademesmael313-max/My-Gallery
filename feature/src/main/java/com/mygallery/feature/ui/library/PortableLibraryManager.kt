@@ -275,7 +275,14 @@ class PortableLibraryManager @Inject constructor(
         val sizes = paths.associateWith { path -> File(path).let { if (it.isFile) it.length() else 0L } }
         val currentBytes = sizes.values.sum()
         if (limit == 0L) return@withContext CacheCleanupResult(0, 0L, currentBytes, false)
-        val candidates = items.sortedBy { it.takenAt }.flatMap { item ->
+        fun isProtectedItem(item: MediaItem): Boolean =
+            item.isLocalCopy || item.id.startsWith("local:") || item.id.startsWith("portable:")
+        val protectedPaths = items.filter(::isProtectedItem)
+            .flatMap { listOfNotNull(it.localPath, it.thumbnailPath) }.toSet()
+        val protectedCanonicalPaths = protectedPaths.mapNotNull {
+            runCatching { File(it).canonicalPath }.getOrNull()
+        }.toSet()
+        val candidates = items.filterNot(::isProtectedItem).sortedBy { it.takenAt }.flatMap { item ->
             buildList {
                 item.localPath?.let { add(CacheCleanupCandidate(it, item.remoteFileId, item.byteCount)) }
                 item.thumbnailPath?.let {
@@ -286,10 +293,14 @@ class PortableLibraryManager @Inject constructor(
         val directory = File(context.filesDir, "tdlib-files")
         val plan = planCacheCleanup(candidates, currentBytes, limit, directory)
         val byPath = candidates.groupBy { it.path }
+        val itemsByPath = items.filterNot(::isProtectedItem).flatMap { item ->
+            listOfNotNull(item.localPath, item.thumbnailPath).map { path -> path to item }
+        }.groupBy({ it.first }, { it.second })
         var deletedFiles = 0
         var deletedBytes = 0L
         for (path in plan.paths) {
             val file = File(path).canonicalFile
+            if (path in protectedPaths || file.canonicalPath in protectedCanonicalPaths) continue
             val eligible = byPath[path].orEmpty().any {
                 com.mygallery.core.domain.isVerifiedCloudBackedCacheFile(
                     it.remoteFileId, path, directory, it.expectedSize,
@@ -298,13 +309,31 @@ class PortableLibraryManager @Inject constructor(
                 )
             }
             if (!eligible) continue
-            val size = file.length()
-            if (!file.isFile || size <= 0L || !file.delete()) {
-                throw IllegalStateException("A cache file could not be deleted safely.")
+            val pathItems = itemsByPath[path].orEmpty()
+            if (pathItems.isEmpty()) continue
+            fun eligibleNow(): Boolean = byPath[path].orEmpty().any {
+                com.mygallery.core.domain.isVerifiedCloudBackedCacheFile(
+                    it.remoteFileId, path, directory, it.expectedSize,
+                ) && com.mygallery.core.domain.isVerifiedCloudBackedCacheFile(
+                    it.remoteFileId, file.absolutePath, directory, it.expectedSize,
+                )
             }
-            repository.clearCacheFile(path)
-            deletedFiles++
-            deletedBytes += size
+            // Stop owned native work and hold the controller's cleanup section through deletion
+            // and Room clearing. Recheck eligibility after waiting for an in-flight download.
+            val deletedSize = tdlibController.withCacheCleanup(pathItems) {
+                if (!eligibleNow()) null else {
+                    val size = file.length()
+                    if (!file.isFile || size <= 0L || !file.delete()) {
+                        throw IllegalStateException("A cache file could not be deleted safely.")
+                    }
+                    repository.clearCacheFile(path)
+                    size
+                }
+            }
+            if (deletedSize != null) {
+                deletedFiles++
+                deletedBytes += deletedSize
+            }
         }
         val remaining = (currentBytes - deletedBytes).coerceAtLeast(0L)
         CacheCleanupResult(deletedFiles, deletedBytes, remaining, remaining > limit)
@@ -316,11 +345,8 @@ class PortableLibraryManager @Inject constructor(
                 (item.byteCount == 0L || it.length() == item.byteCount)
         }
         val file = local ?: run {
-            val path = when {
-                item.tdlibFileId > 0 -> tdlibController.downloadOriginal(item.tdlibFileId)
-                item.remoteFileId.isNotBlank() -> tdlibController.downloadOriginalByRemoteId(item.remoteFileId)
-                else -> null
-            } ?: throw IllegalStateException("${item.fileName.ifBlank { item.id }} is unavailable; download it first.")
+            val path = tdlibController.downloadOriginal(item)
+                ?: throw IllegalStateException("${item.fileName.ifBlank { item.id }} is unavailable; download it first.")
             File(path)
         }
         require(file.isFile && file.length() > 0L && file.length() <= remaining) {

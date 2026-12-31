@@ -121,6 +121,62 @@ class MediaItemProgressiveTest {
         assertEquals(DownloadState.NOT_DOWNLOADED, preserved.downloadState)
     }
 
+    @Test
+    fun `changed identities do not retain stale preview metadata`() {
+        val previous = entity().copy(
+            minithumbnail = "b2xk",
+            minithumbnailWidth = 20,
+            minithumbnailHeight = 10,
+            thumbnailPath = "/tmp/old-thumb.jpg",
+            thumbnailRemoteFileId = "old-thumb-remote",
+            thumbnailFileId = 22,
+            thumbnailWidth = 320,
+            thumbnailHeight = 240,
+            thumbnailDownloadState = DownloadState.DOWNLOADED,
+        )
+        val refreshed = previous.copy(
+            localPath = null,
+            remoteFileId = "new-full-remote",
+            tdlibFileId = 99,
+            downloadState = DownloadState.NOT_DOWNLOADED,
+            minithumbnail = "",
+            minithumbnailWidth = 0,
+            minithumbnailHeight = 0,
+            thumbnailPath = null,
+            thumbnailRemoteFileId = "new-thumb-remote",
+            thumbnailFileId = 99,
+            thumbnailWidth = 0,
+            thumbnailHeight = 0,
+            thumbnailDownloadState = DownloadState.NOT_DOWNLOADED,
+        )
+
+        val merged = refreshed.withPreservedDownload(previous)
+
+        assertEquals("", merged.minithumbnail)
+        assertEquals(0, merged.minithumbnailWidth)
+        assertEquals(0, merged.minithumbnailHeight)
+        assertEquals(0, merged.thumbnailWidth)
+        assertEquals(0, merged.thumbnailHeight)
+    }
+
+    @Test
+    fun `native album id is retained only when a refresh omits it`() {
+        val previous = entity().copy(albumId = 10L)
+
+        assertEquals(10L, previous.copy(albumId = 0L).withPreservedDownload(previous).albumId)
+        assertEquals(20L, previous.copy(albumId = 20L).withPreservedDownload(previous).albumId)
+        assertEquals(
+            0L,
+            previous.copy(
+                albumId = 0L,
+                remoteFileId = "different-full",
+                tdlibFileId = 70,
+                localPath = null,
+                downloadState = DownloadState.NOT_DOWNLOADED,
+            ).withPreservedDownload(previous).albumId,
+        )
+    }
+
     private fun entity() = MediaItemEntity(
         id = "-100123:42",
         chatId = -100123,

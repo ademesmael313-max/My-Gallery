@@ -6,8 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GetChatHistoryPagerTest {
+    private fun serverId(value: Long): Long = value shl 20
+
     @Test
-    fun `short pages continue and an inclusive boundary is requested only once`() = runBlocking {
+    fun `short pages continue from exclusive anchors`() = runBlocking {
         val requested = mutableListOf<Long>()
         val indexed = mutableListOf<List<Long>>()
 
@@ -15,9 +17,10 @@ class GetChatHistoryPagerTest {
             fetchPage = { cursor ->
                 requested += cursor
                 when (cursor) {
-                    0L -> listOf(100L, 80L)
-                    80L -> listOf(80L, 70L)
-                    70L -> listOf(70L)
+                    0L -> listOf(serverId(100L), serverId(80L))
+                    serverId(80L) -> listOf(serverId(70L), serverId(60L))
+                    serverId(60L) -> listOf(serverId(50L))
+                    serverId(50L) -> emptyList()
                     else -> error("Unexpected cursor $cursor")
                 }
             },
@@ -25,8 +28,15 @@ class GetChatHistoryPagerTest {
             onPage = { indexed += it },
         )
 
-        assertEquals(listOf(0L, 80L, 70L), requested)
-        assertEquals(listOf(listOf(100L, 80L), listOf(80L, 70L), listOf(70L)), indexed)
+        assertEquals(listOf(0L, serverId(80L), serverId(60L), serverId(50L)), requested)
+        assertEquals(
+            listOf(
+                listOf(serverId(100L), serverId(80L)),
+                listOf(serverId(70L), serverId(60L)),
+                listOf(serverId(50L)),
+            ),
+            indexed,
+        )
     }
 
     @Test
@@ -36,36 +46,66 @@ class GetChatHistoryPagerTest {
         paginateGetChatHistory(
             fetchPage = { cursor ->
                 requested += cursor
-                if (cursor == 0L) listOf(100L, 80L) else emptyList()
+                if (cursor == 0L) listOf(serverId(100L), serverId(80L)) else emptyList()
             },
             messageId = { it },
             onPage = {},
         )
 
-        assertEquals(listOf(0L, 80L), requested)
+        assertEquals(listOf(0L, serverId(80L)), requested)
     }
 
     @Test
-    fun `a cursor cycle finishes after indexing the final response`() = runBlocking {
+    fun `a repeated cursor fails before indexing the malformed page`() = runBlocking {
         val requested = mutableListOf<Long>()
         val indexed = mutableListOf<List<Long>>()
+        val error = runCatching {
+            paginateGetChatHistory(
+                fetchPage = { cursor ->
+                    requested += cursor
+                    if (cursor == 0L) listOf(serverId(100L), serverId(80L))
+                    else listOf(serverId(80L))
+                },
+                messageId = { it },
+                onPage = { indexed += it },
+            )
+        }.exceptionOrNull()
+
+        assertTrue(error is IllegalArgumentException)
+        assertEquals(listOf(0L, serverId(80L)), requested)
+        assertEquals(listOf(listOf(serverId(100L), serverId(80L))), indexed)
+    }
+
+    @Test
+    fun `an unaligned response cursor is normalized at the next request`() = runBlocking {
+        val requested = mutableListOf<Long>()
 
         paginateGetChatHistory(
             fetchPage = { cursor ->
                 requested += cursor
-                when (cursor) {
-                    0L -> listOf(100L, 80L)
-                    80L -> listOf(80L, 100L)
-                    100L -> listOf(100L, 80L)
-                    else -> error("Unexpected cursor $cursor")
-                }
+                if (cursor == 0L) listOf(serverId(100L) + 1L, serverId(80L) + 1L)
+                else emptyList()
             },
             messageId = { it },
-            onPage = { indexed += it },
+            onPage = {},
         )
 
-        assertEquals(listOf(0L, 80L, 100L), requested)
-        assertEquals(3, indexed.size)
+        assertEquals(listOf(0L, serverId(81L)), requested)
+    }
+
+    @Test
+    fun `a malformed nonfinal message id fails before indexing the page`() = runBlocking {
+        val indexed = mutableListOf<List<Long>>()
+        val error = runCatching {
+            paginateGetChatHistory(
+                fetchPage = { listOf(serverId(100L), -1L) },
+                messageId = { it },
+                onPage = { indexed += it },
+            )
+        }.exceptionOrNull()
+
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(indexed.isEmpty())
     }
 
     @Test
@@ -75,8 +115,9 @@ class GetChatHistoryPagerTest {
             paginateGetChatHistory(
                 fetchPage = { cursor ->
                     requests++
-                    val first = if (cursor == 0L) 100L else cursor
-                    listOf(first, first - 1L)
+                    val first = if (cursor == 0L) serverId(100L) else cursor
+                    val second = if (cursor == 0L) serverId(80L) else serverId(70L)
+                    listOf(first, second)
                 },
                 messageId = { it },
                 onPage = {},

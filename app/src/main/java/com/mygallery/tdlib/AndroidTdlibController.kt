@@ -3,16 +3,30 @@ package com.mygallery.tdlib
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.os.Build
+import androidx.work.BackoffPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import com.mygallery.backup.ChannelSyncWorker
 import com.mygallery.backup.Phase5WorkScheduler
 import com.mygallery.core.backup.backupIdempotencyTokenFromCaption
 import com.mygallery.core.domain.DownloadState
+import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.PortableArchiveCodec
 import com.mygallery.core.people.FaceIndexingController
 import com.mygallery.core.tdlib.ChannelSyncState
 import com.mygallery.core.tdlib.ChannelSyncStatus
 import com.mygallery.core.tdlib.FloodWaitPolicy
+import com.mygallery.core.tdlib.encodeRequestedCursors
+import com.mygallery.core.tdlib.isExpectedRemoteFile
+import com.mygallery.core.tdlib.isLegacyNumericRemoteFileIdentity
+import com.mygallery.core.tdlib.isPersistentRemoteFileIdentity
+import com.mygallery.core.tdlib.isValidRemoteFileIdentity
+import com.mygallery.core.tdlib.isValidRemoteUniqueId
+import com.mygallery.core.tdlib.isReconciliationCursorAmbiguous
 import com.mygallery.core.tdlib.paginateGetChatHistory
-import com.mygallery.core.tdlib.resolveHistoryCursor
+import com.mygallery.core.tdlib.parseRequestedCursors
+import com.mygallery.core.tdlib.resolveReconciliationCursor
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.TdlibState
 import com.mygallery.core.tdlib.TdlibStatus
@@ -21,12 +35,21 @@ import com.mygallery.core.tdlib.SavedMessagesArchive
 import com.mygallery.core.tdlib.UploadedDocument
 import com.mygallery.core.tdlib.fullDownloadPriority
 import com.mygallery.core.tdlib.isPersistentTdlibMessageId
+import com.mygallery.core.tdlib.isValidTdlibMessageId
+import com.mygallery.core.tdlib.nextTdlibServerMessageId
 import com.mygallery.core.tdlib.offscreenFileIds
 import com.mygallery.core.tdlib.thumbnailDownloadPriority
+import com.mygallery.core.tdlib.validateFileIdentityMatches
 import com.mygallery.core.tdlib.visibleFileIds as visibleDownloadFileIds
+import com.mygallery.core.tdlib.withoutAmbiguousFileIds
+import com.mygallery.data.local.ChannelReconciledMessageEntity
+import com.mygallery.data.local.ChannelReconciliationCursorEntity
 import com.mygallery.data.local.FaceDataCipher
 import com.mygallery.data.local.MediaDao
+import com.mygallery.data.local.MediaDownloadUpdate
+import com.mygallery.data.local.MediaItemEntity
 import com.mygallery.data.local.PeopleDao
+import com.mygallery.data.local.toMediaItem
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -42,12 +65,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.drinkless.tdlib.JsonClient
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -71,6 +98,10 @@ class AndroidTdlibController @Inject constructor(
     private val phase5WorkScheduler: Phase5WorkScheduler,
 ) : TdlibController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val reconciliationMutex = Mutex()
+    /** Direct item/archive operations hold this across refresh and download, not just native send. */
+    private val directDownloadMutex = Mutex()
+    private val directDownloadGeneration = AtomicLong(0L)
     private val started = AtomicBoolean(false)
     private val initializing = AtomicBoolean(false)
     private val closeRequested = AtomicBoolean(false)
@@ -84,6 +115,11 @@ class AndroidTdlibController @Inject constructor(
 
     override val state: StateFlow<TdlibState> = mutableState.asStateFlow()
     override val syncState: StateFlow<ChannelSyncState> = mutableSyncState.asStateFlow()
+
+    /** True only after this client has completed the TDLib ready authorization transition. */
+    internal val isReady: Boolean
+        get() = clientId != null && readyHandledForClient == clientId &&
+            !closeRequested.get() && !logoutInProgress.get()
 
     @Volatile
     private var clientId: Int? = null
@@ -104,14 +140,25 @@ class AndroidTdlibController @Inject constructor(
     private var databaseDirectoryHasFiles = false
 
     private var receiveJob: Job? = null
-    private var syncJob: Job? = null
+    private var syncScheduleJob: Job? = null
     private var downloadWorkersJob: Job? = null
     private val downloadWorkersStarted = AtomicBoolean(false)
     private val downloadQueue = Channel<DownloadRequest>(Channel.UNLIMITED)
+    private val downloadStateLock = Any()
     private val downloadRequested = ConcurrentHashMap<Int, Boolean>()
     private val activeDownloadRequests = ConcurrentHashMap<Int, Long>()
+    private val activeDownloadMedia = ConcurrentHashMap<Long, String>()
+    private val activeDownloadFileIds = ConcurrentHashMap<Long, Int>()
+    private val cancellingDownloadRequests = ConcurrentHashMap<Long, Boolean>()
+    private val cancelRequestedDownloadRequests = ConcurrentHashMap<Long, Boolean>()
+    private val downloadCancellations = ConcurrentHashMap<Long, CompletableDeferred<Unit>>()
+    private val cacheCleanupMediaIds = ConcurrentHashMap<String, Boolean>()
     private val downloadRequestIds = AtomicLong(0L)
     private val visibleFileIds = ConcurrentHashMap<Int, Boolean>()
+    private val visibleMediaIds = ConcurrentHashMap<String, Boolean>()
+    private val visibleItems = ConcurrentHashMap<String, VisibleMediaDownload>()
+    private val refreshingMediaIds = ConcurrentHashMap<String, Boolean>()
+    private val refreshAttemptedMediaIds = ConcurrentHashMap<String, Boolean>()
     private val downloadKinds = ConcurrentHashMap<Int, DownloadKind>()
     private val failedDownloads = ConcurrentHashMap<Int, Boolean>()
 
@@ -150,6 +197,15 @@ class AndroidTdlibController @Inject constructor(
         }
 
         try {
+            if (clientId != null) {
+                // Invalidate the old generation before cancelling work. Otherwise its receive loop
+                // can still accept authorization and file updates while the replacement starts.
+                clientId = null
+                channelId = null
+                pendingRequests.values.forEach { it.result.cancel() }
+                pendingRequests.clear()
+                resetDownloadWorkers(preserveVisible = true)
+            }
             // Let the previous receive loop finish before creating a client after logout.
             receiveJob?.join()
             receiveJob = null
@@ -216,12 +272,27 @@ class AndroidTdlibController @Inject constructor(
 
     private fun dispatchUpdate(update: JSONObject, id: Int) {
         val extra = update.optString("@extra", "")
+        if (clientId != id) {
+            // A late response from a replaced native client must not complete a request or
+            // authorize an update for the new session.
+            if (extra.isNotEmpty()) {
+                val pending = pendingRequests[extra]
+                if (pending?.clientId == id && pendingRequests.remove(extra, pending)) {
+                    pending.result.cancel()
+                }
+            }
+            return
+        }
         if (extra.isNotEmpty()) {
-            val pending = pendingRequests[extra]
+            val pending = pendingRequests[extra] ?: return
+            if (pending.clientId != id) {
+                if (pendingRequests.remove(extra, pending)) pending.result.cancel()
+                return
+            }
             if (update.optString("@type", "") == "error") {
                 handleError(update, id, extra, pending)
-            } else {
-                pendingRequests.remove(extra)?.result?.complete(update)
+            } else if (pendingRequests.remove(extra, pending)) {
+                pending.result.complete(update)
             }
             return
         }
@@ -229,13 +300,13 @@ class AndroidTdlibController @Inject constructor(
         when (update.optString("@type", "")) {
             "updateAuthorizationState" ->
                 handleAuthorization(update.getJSONObject("authorization_state"), id)
-            "updateNewMessage" -> update.optJSONObject("message")?.let(::onNewMessage)
+            "updateNewMessage" -> update.optJSONObject("message")?.let { onNewMessage(it, id) }
             "updateMessageContent", "updateMessageEdited" -> {
                 val chatId = update.optLong("chat_id", 0L)
                 val messageId = update.optLong("message_id", 0L)
-                onMessageChanged(chatId, messageId)
+                onMessageChanged(chatId, messageId, id)
             }
-            "updateDeleteMessages" -> onMessagesDeleted(update)
+            "updateDeleteMessages" -> onMessagesDeleted(update, id)
             "updateFile" -> update.optJSONObject("file")?.let { onFileUpdated(it, id) }
             "updateChatJoinResult" -> {
                 val result = update.optJSONObject("result")
@@ -254,6 +325,7 @@ class AndroidTdlibController @Inject constructor(
     }
 
     private fun handleAuthorization(authorization: JSONObject, id: Int) {
+        if (clientId != id) return
         val type = authorization.optString("@type", "")
 
         // Parameters must still be sent while a legacy database is being migrated. Every other
@@ -298,21 +370,21 @@ class AndroidTdlibController @Inject constructor(
 
         when (type) {
             "authorizationStateReady" -> {
-                if (!preserveError && readyHandledForClient != id) {
+                if (readyHandledForClient != id) {
                     readyHandledForClient = id
+                    // Recover background work even when an earlier UI error is being preserved.
                     ensureDownloadWorkers()
                     syncChannel()
                 }
             }
             "authorizationStateLoggingOut" -> {
                 resetDownloadWorkers()
-                syncJob?.cancel()
+                cancelChannelSync()
             }
             "authorizationStateClosed" -> {
                 clientId = null
                 channelId = null
-                syncJob?.cancel()
-                syncJob = null
+                cancelChannelSync()
                 resetDownloadWorkers()
                 pendingRequests.values.forEach { it.result.cancel() }
                 pendingRequests.clear()
@@ -418,10 +490,16 @@ class AndroidTdlibController @Inject constructor(
         body: JSONObject,
         reportErrors: Boolean = true,
         allowFloodWait: Boolean = true,
+        sendRequest: ((String) -> Unit)? = null,
     ) {
         scope.launch {
             try {
-                request(id, body, allowFloodWait = allowFloodWait)
+                request(
+                    id,
+                    body,
+                    allowFloodWait = allowFloodWait,
+                    sendRequest = sendRequest,
+                )
             } catch (error: CancellationException) {
                 // The client was closed or the request was superseded.
             } catch (error: Exception) {
@@ -440,31 +518,50 @@ class AndroidTdlibController @Inject constructor(
         id: Int,
         body: JSONObject,
         allowFloodWait: Boolean = true,
+        sendRequest: ((String) -> Unit)? = null,
     ): JSONObject {
-        if (closeRequested.get()) throw CancellationException("TDLib is closing")
+        if (closeRequested.get() || clientId != id) {
+            throw CancellationException("The TDLib client generation changed.")
+        }
         val extra = "request-${requestIds.incrementAndGet()}"
+        val requestSender = sendRequest
         val pending = PendingRequest(
+            clientId = id,
             body = body.put("@extra", extra).toString(),
             result = CompletableDeferred(),
             allowFloodWait = allowFloodWait,
+            sendRequest = { payload ->
+                if (closeRequested.get() || clientId != id) {
+                    throw CancellationException("The TDLib client generation changed.")
+                }
+                if (requestSender != null) requestSender(payload) else JsonClient.send(id, payload)
+            },
         )
         pendingRequests[extra] = pending
         try {
-            JsonClient.send(id, pending.body)
+            pending.sendRequest(pending.body)
         } catch (error: Exception) {
-            pendingRequests.remove(extra)
+            pendingRequests.remove(extra, pending)
             pending.result.completeExceptionally(error)
             throw error
         } catch (error: LinkageError) {
-            pendingRequests.remove(extra)
+            pendingRequests.remove(extra, pending)
             pending.result.completeExceptionally(error)
             throw error
         }
         try {
-            return pending.result.await()
+            val response = pending.result.await()
+            if (closeRequested.get() || clientId != id) {
+                throw CancellationException("The TDLib client generation changed.")
+            }
+            return response
+        } catch (error: CancellationException) {
+            // Do not leave a deferred result attached to a caller which has already gone away.
+            pending.result.cancel()
+            throw error
         } finally {
             // A cancelled caller must not leave a response or retry attached to this request.
-            pendingRequests.remove(extra)
+            pendingRequests.remove(extra, pending)
         }
     }
 
@@ -475,6 +572,10 @@ class AndroidTdlibController @Inject constructor(
         pending: PendingRequest?,
     ) {
         if (pending == null) return
+        if (pending.clientId != id || clientId != id) {
+            if (pendingRequests.remove(extra, pending)) pending.result.cancel()
+            return
+        }
         val code = error.optInt("code", 0)
         val message = error.optString("message", "TDLib request failed")
         val wait = FloodWaitPolicy.from(code, message)
@@ -486,27 +587,29 @@ class AndroidTdlibController @Inject constructor(
                 // Never tight-loop: honor the server-provided delay before one retry.
                 delay(FloodWaitPolicy.delayMillis(wait))
                 if (closeRequested.get() || clientId != id) {
-                    pendingRequests.remove(extra)
-                    pending.result.cancel()
+                    if (pendingRequests.remove(extra, pending)) pending.result.cancel()
                     return@launch
                 }
                 if (pendingRequests[extra] !== pending) return@launch
                 pending.retryScheduled.set(false)
                 try {
-                    JsonClient.send(id, pending.body)
+                    pending.sendRequest(pending.body)
                 } catch (retryError: Exception) {
-                    pendingRequests.remove(extra)
-                    pending.result.completeExceptionally(retryError)
+                    if (pendingRequests.remove(extra, pending)) {
+                        pending.result.completeExceptionally(retryError)
+                    }
                 } catch (retryError: LinkageError) {
-                    pendingRequests.remove(extra)
-                    pending.result.completeExceptionally(retryError)
+                    if (pendingRequests.remove(extra, pending)) {
+                        pending.result.completeExceptionally(retryError)
+                    }
                 }
             }
             return
         }
 
-        pendingRequests.remove(extra)
-        pending.result.completeExceptionally(TdlibRequestException(code, message))
+        if (pendingRequests.remove(extra, pending)) {
+            pending.result.completeExceptionally(TdlibRequestException(code, message))
+        }
     }
 
     private fun fail(message: String) {
@@ -830,11 +933,20 @@ class AndroidTdlibController @Inject constructor(
                 }
                 throw error
             }
-            val actualMessageId = message.optLong("id", resolvedMessageId)
+            requireClientGeneration(id)
+            if (message.optLong("chat_id", 0L) != chatId) {
+                throw IllegalStateException("TDLib returned a document from a different chat.")
+            }
+            val actualMessageId = message.optLong("id", 0L)
+            if (actualMessageId == 0L) {
+                throw IllegalStateException("TDLib returned a document without a message ID.")
+            }
             val actualIsPersistent = isPersistentTdlibMessageId(actualMessageId)
-            if (actualMessageId != 0L &&
-                (actualIsPersistent || !isPersistentTdlibMessageId(resolvedMessageId))
-            ) {
+            val temporaryToPersistent = !isPersistentTdlibMessageId(resolvedMessageId) && actualIsPersistent
+            if (actualMessageId != resolvedMessageId && !temporaryToPersistent) {
+                throw IllegalStateException("TDLib returned a different document message.")
+            }
+            if (actualIsPersistent || temporaryToPersistent) {
                 resolvedMessageId = actualMessageId
             }
             if (actualIsPersistent && notifiedMessageId != actualMessageId) {
@@ -851,6 +963,9 @@ class AndroidTdlibController @Inject constructor(
             val remote = file?.optJSONObject("remote")
             val remoteId = remote?.optString("unique_id", "").orEmpty()
             val remoteComplete = remote?.optBoolean("is_uploading_completed", false) == true
+            if (remoteComplete && !isValidRemoteUniqueId(remoteId)) {
+                throw IllegalStateException("TDLib returned a malformed uploaded remote identity.")
+            }
             val uploadedSize = remote?.optLong("uploaded_size", 0L) ?: 0L
             val fileSize = file?.optLong("size", 0L) ?: 0L
             val progressBytes = if (uploadedSize > 0L) uploadedSize else if (remoteComplete) fileSize else 0L
@@ -879,6 +994,9 @@ class AndroidTdlibController @Inject constructor(
 
     override suspend fun deleteChannelMessages(chatId: Long, messageIds: List<Long>) {
         if (chatId == 0L || messageIds.isEmpty()) return
+        require(messageIds.all(::isPersistentTdlibMessageId)) {
+            "Only persistent server message IDs can be deleted."
+        }
         val id = requireClient()
         // Check every message before issuing one revoke request, avoiding a partially approved
         // batch when one message is not deletable for all users. Missing messages are already
@@ -896,6 +1014,12 @@ class AndroidTdlibController @Inject constructor(
             } catch (error: TdlibRequestException) {
                 if (error.code == 404) continue
                 throw error
+            }
+            requireClientGeneration(id)
+            if (message.optLong("chat_id", 0L) != chatId ||
+                message.optLong("id", 0L) != messageId
+            ) {
+                throw IllegalStateException("TDLib returned a different channel message.")
             }
             if (message.optBoolean("can_be_deleted_for_all_users", false) != true) {
                 throw SecurityException("A channel message cannot be deleted for all users.")
@@ -915,11 +1039,99 @@ class AndroidTdlibController @Inject constructor(
 
     override suspend fun downloadOriginal(fileId: Int): String? {
         if (fileId == 0) return null
-        return downloadFileById(requireClient(), fileId, updateGallery = true)
+        val generation = directDownloadGeneration.get()
+        return directDownloadMutex.withLock {
+            requireDirectDownloadGeneration(generation)
+            val items = mediaDao.itemsByFileId(fileId)
+            val item = when (items.size) {
+                0 -> return@withLock null
+                1 -> items.single()
+                else -> throw IllegalStateException("The numeric file ID is ambiguous.")
+            }
+            downloadOriginalResolved(item.toMediaItem())
+        }
+    }
+
+    override suspend fun downloadOriginal(item: MediaItem): String? {
+        val generation = directDownloadGeneration.get()
+        return directDownloadMutex.withLock {
+            requireDirectDownloadGeneration(generation)
+            downloadOriginalResolved(item)
+        }
+    }
+
+    /** The caller holds [directDownloadMutex] across the complete refresh/download operation. */
+    private suspend fun downloadOriginalResolved(item: MediaItem): String? {
+        if (cacheCleanupMediaIds.containsKey(item.id)) {
+            throw CancellationException("This media row is being cache-cleaned.")
+        }
+        // Edited and portable rows own their local files. They must never be refreshed through a
+        // source channel message merely because the editor retained the source chat ID.
+        if (item.isLocalCopy || item.id.startsWith("local:") || item.id.startsWith("portable:")) {
+            return null
+        }
+        if (isLegacyNumericRemoteFileIdentity(item.tdlibFileId, item.remoteFileId)) {
+            // The v1 integer was not a TDLib unique ID. Require a verified refresh/reconciliation
+            // to establish the real RemoteFile identity before downloading this row.
+            return null
+        }
+        val hasChannelIdentity = item.chatId != 0L || item.messageId != 0L
+        if (hasChannelIdentity &&
+            (item.chatId == 0L || !isPersistentTdlibMessageId(item.messageId))
+        ) return null
+        val expectedRemoteFileId = item.remoteFileId.takeIf { it.isNotEmpty() }?.also {
+            require(isValidRemoteUniqueId(it)) { "The cached remote file identity is malformed." }
+        }
+        if (!hasChannelIdentity) {
+            // Other local items have no channel message to refresh. A persistent remote ID is
+            // still checked before their legacy fallback is allowed.
+            return if (expectedRemoteFileId != null) {
+                downloadOriginalByRemoteIdResolved(expectedRemoteFileId)
+            } else {
+                null
+            }
+        }
+        return downloadMessageOriginal(item, expectedRemoteFileId = expectedRemoteFileId)
     }
 
     override suspend fun downloadOriginalByRemoteId(remoteFileId: String): String? {
-        require(remoteFileId.isNotBlank()) { "A remote file ID is required." }
+        val generation = directDownloadGeneration.get()
+        return directDownloadMutex.withLock {
+            requireDirectDownloadGeneration(generation)
+            downloadOriginalByRemoteIdResolved(remoteFileId)
+        }
+    }
+
+    private suspend fun downloadOriginalByRemoteIdResolved(remoteFileId: String): String? {
+        require(isValidRemoteUniqueId(remoteFileId)) { "A valid remote file ID is required." }
+        val items = mediaDao.itemsByRemoteFileId(remoteFileId)
+        val item = when (items.size) {
+            0 -> return null
+            1 -> items.single()
+            else -> throw IllegalStateException("The remote file ID is ambiguous.")
+        }
+        if (cacheCleanupMediaIds.containsKey(item.id)) {
+            throw CancellationException("This media row is being cache-cleaned.")
+        }
+        if (item.isLocalCopy || item.id.startsWith("local:") || item.id.startsWith("portable:")) {
+            return null
+        }
+        if (isLegacyNumericRemoteFileIdentity(item.tdlibFileId, item.remoteFileId)) return null
+        if ((item.chatId != 0L || item.messageId != 0L) &&
+            (item.chatId == 0L || !isPersistentTdlibMessageId(item.messageId))
+        ) return null
+        if (item.chatId != 0L && item.messageId != 0L) {
+            return downloadMessageOriginal(
+                item.toMediaItem(),
+                // The explicit remote ID is the expected identity even when the cached row is
+                // the exact v1 numeric compatibility shape.
+                expectedRemoteFileId = remoteFileId,
+            )
+        }
+        if (!isValidRemoteFileIdentity(item.tdlibFileId, item.remoteFileId)) {
+            // A missing native ID with a valid nonnumeric unique ID is resolvable below.
+            return null
+        }
         val id = requireClient()
         val file = request(
             id,
@@ -928,7 +1140,265 @@ class AndroidTdlibController @Inject constructor(
                 .put("remote_file_id", remoteFileId)
                 .put("file_type", JSONObject().put("@type", "fileTypeUnknown")),
         )
-        return downloadFileById(id, file.optInt("id", 0), updateGallery = true)
+        val actualRemoteId = file.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
+        if (!isExpectedRemoteFile(actualRemoteId, remoteFileId)) {
+            throw IllegalStateException("TDLib resolved a different remote file identity.")
+        }
+        return downloadFileById(
+            id = id,
+            fileId = file.optInt("id", 0),
+            updateGallery = true,
+            expectedRemoteFileId = remoteFileId,
+            expectedItemId = item.id,
+        )
+    }
+
+    override suspend fun cancelDownloadForItem(item: MediaItem) {
+        // A direct item/archive operation holds this mutex from its first refresh through the
+        // final native download. Waiting here prevents cache cleanup from missing that window.
+        withDirectDownloadLock { cancelDownloadForItemLocked(item) }
+    }
+
+    override suspend fun <T> withCacheCleanup(items: List<MediaItem>, block: suspend () -> T): T {
+        require(items.isNotEmpty()) { "Cache cleanup requires at least one stable media row." }
+        val mediaIds = items.map { it.id }.toSet()
+        return withDirectDownloadLock {
+            // Invalidate operations which were queued behind this cleanup before allowing any
+            // later direct operation to proceed.
+            directDownloadGeneration.incrementAndGet()
+            synchronized(downloadStateLock) {
+                mediaIds.forEach { cacheCleanupMediaIds[it] = true }
+            }
+            try {
+                items.forEach { cancelDownloadForItemLocked(it) }
+                // Keep the direct-download lock and requeue suppression through both file deletion
+                // and the corresponding Room update. A late worker snapshot cannot requeue here.
+                block()
+            } finally {
+                synchronized(downloadStateLock) {
+                    mediaIds.forEach { cacheCleanupMediaIds.remove(it) }
+                }
+            }
+        }
+    }
+
+    private fun requireDirectDownloadGeneration(generation: Long) {
+        if (directDownloadGeneration.get() != generation) {
+            throw CancellationException("A cache cleanup invalidated this download; retry from a fresh snapshot.")
+        }
+    }
+
+    /** Bounded lock acquisition; the cleanup callback itself is never interrupted by a timeout. */
+    private suspend fun <T> withDirectDownloadLock(block: suspend () -> T): T {
+        val timeoutNanos = TimeUnit.MILLISECONDS.toNanos(DOWNLOAD_LOCK_TIMEOUT_MS)
+        val startedAt = System.nanoTime()
+        while (!directDownloadMutex.tryLock()) {
+            if (System.nanoTime() - startedAt >= timeoutNanos) {
+                throw IllegalStateException("A direct download did not become quiescent; cache cleanup was aborted.")
+            }
+            delay(50L)
+        }
+        try {
+            return block()
+        } finally {
+            directDownloadMutex.unlock()
+        }
+    }
+
+    private suspend fun cancelDownloadForItemLocked(item: MediaItem) {
+        if (closeRequested.get() || logoutInProgress.get() || initializing.get()) {
+            throw CancellationException("TDLib is closing or replacing its client; cache cleanup was aborted.")
+        }
+        val id = clientId
+        if (id == null) {
+            if (activeDownloadMedia.entries.any { it.value == item.id } ||
+                downloadCancellations.size > 0
+            ) {
+                throw CancellationException("The TDLib client generation changed; cache cleanup was aborted.")
+            }
+            return
+        }
+        var rounds = 0
+        while (true) {
+            val requestIds = activeDownloadMedia.entries
+                .filter { it.value == item.id }
+                .map { it.key }
+                .toSet()
+            if (requestIds.isEmpty()) return
+            rounds++
+            if (rounds > MAX_DOWNLOAD_CANCELLATION_ROUNDS) {
+                throw IllegalStateException("Downloads did not become quiescent; cache cleanup was aborted.")
+            }
+            requestIds.forEach { requestId ->
+                // Use the tracked cancellation path even when this caller initiated it. The marker
+                // keeps worker finally blocks from discarding ownership before native cancellation.
+                val existingCancellation = downloadCancellations[requestId]
+                if (existingCancellation != null) {
+                    existingCancellation.await()
+                } else {
+                    val fileId = activeDownloadFileIds[requestId]
+                    if (fileId != null && activeDownloadRequests[fileId] == requestId) {
+                        cancelDownloadAndForget(fileId, requestId)
+                        downloadCancellations[requestId]?.await()
+                    }
+                }
+                if (clientId != id || closeRequested.get() || logoutInProgress.get() || initializing.get()) {
+                    throw CancellationException("The TDLib client generation changed during cancellation.")
+                }
+                val fileId = activeDownloadFileIds[requestId]
+                if (fileId == null) {
+                    if (activeDownloadMedia.containsKey(requestId)) {
+                        throw IllegalStateException("The download ownership handle is incomplete.")
+                    }
+                    return@forEach
+                }
+                val owner = activeDownloadRequests[fileId]
+                if (owner != null && owner != requestId) {
+                    throw IllegalStateException("A newer download owns the native file ID; cache cleanup was aborted.")
+                }
+                if (owner == requestId) {
+                    // Native cancellation was not confirmed. Leave the marker in place and retry
+                    // in the next bounded round rather than authorizing cache deletion.
+                    return@forEach
+                }
+                if (!finishDownloadCancellation(fileId, requestId)) {
+                    throw IllegalStateException("A newer download owns the native file ID; cache cleanup was aborted.")
+                }
+            }
+        }
+    }
+
+    private suspend fun downloadMessageOriginal(
+        item: MediaItem,
+        expectedRemoteFileId: String? = null,
+    ): String? {
+        val id = requireClient()
+        val refreshed = refreshMessageForDownload(
+            id = id,
+            chatId = item.chatId,
+            messageId = item.messageId,
+            expectedRemoteFileId = expectedRemoteFileId,
+        )
+        val fileId = refreshed.tdlibFileId
+        val remoteId = refreshed.remoteFileId
+        require(isPersistentRemoteFileIdentity(fileId, remoteId)) {
+            "TDLib did not provide a downloadable persistent file identity."
+        }
+        return downloadFileById(
+            id = id,
+            fileId = fileId,
+            updateGallery = true,
+            expectedRemoteFileId = remoteId,
+            expectedItemId = refreshed.id,
+        )
+    }
+
+    /** Refreshes both file variants before any channel download, including after process death. */
+    private suspend fun refreshMessageForDownload(
+        id: Int,
+        chatId: Long,
+        messageId: Long,
+        expectedRemoteFileId: String? = null,
+        expectedThumbnailRemoteFileId: String? = null,
+    ): MediaItemEntity {
+        require(chatId != 0L && isPersistentTdlibMessageId(messageId)) {
+            "A persistent channel message identity is required."
+        }
+        // Capture the cached generation before network I/O. refreshMessage checks this snapshot
+        // again in its transaction, so two overlapping refreshes cannot overwrite one another.
+        val expectedRow = mediaDao.findMessage(chatId, messageId)
+        if (expectedRow?.let {
+            it.isLocalCopy || it.id.startsWith("local:") || it.id.startsWith("portable:")
+        } == true
+        ) {
+            throw IllegalStateException("A local or portable row cannot be refreshed.")
+        }
+        val message = request(
+            id,
+            JSONObject()
+                .put("@type", "getMessage")
+                .put("chat_id", chatId)
+                .put("message_id", messageId),
+        )
+        requireClientGeneration(id)
+        if (message.optLong("chat_id", 0L) != chatId || message.optLong("id", 0L) != messageId) {
+            throw IllegalStateException("TDLib returned a different channel message.")
+        }
+        val mapped = TdlibMessageMapper.toMediaItem(message, expectedChatId = chatId)
+            ?: throw IllegalStateException("The channel message is no longer a downloadable photo.")
+        require(hasResolvableGalleryIdentity(mapped)) {
+            "TDLib omitted a resolvable gallery file identity; the cached row was not changed."
+        }
+        val resolved = mapped.copy(
+            tdlibFileId = resolveMissingFileId(id, mapped.tdlibFileId, mapped.remoteFileId),
+            thumbnailFileId = resolveMissingFileId(
+                id,
+                mapped.thumbnailFileId,
+                mapped.thumbnailRemoteFileId,
+            ),
+        )
+        // An explicitly requested identity must not be overwritten by a mismatched response.
+        // Each variant is checked independently: documents may legitimately have no thumbnail.
+        require(
+            expectedRemoteFileId == null ||
+                isExpectedRemoteFile(resolved.remoteFileId, expectedRemoteFileId),
+        ) { "The photo's remote identity changed; reconcile it again." }
+        require(
+            expectedThumbnailRemoteFileId == null ||
+                isExpectedRemoteFile(resolved.thumbnailRemoteFileId, expectedThumbnailRemoteFileId),
+        ) { "The photo's thumbnail identity changed; reconcile it again." }
+        require(hasCompleteGalleryIdentity(resolved)) {
+            "TDLib did not provide a complete gallery file identity; the cached row was not changed."
+        }
+        if (resolved.thumbnailFileId != 0 || resolved.thumbnailRemoteFileId.isNotBlank() ||
+            expectedThumbnailRemoteFileId != null
+        ) {
+            require(resolved.thumbnailFileId > 0) {
+                "TDLib did not resolve the requested thumbnail identity; the cached row was not changed."
+            }
+        }
+        // The strict merge clears stale paths and identities when TDLib omits either variant.
+        // Callers require a complete identity immediately before issuing downloadFile.
+        requireClientGeneration(id)
+        val refreshed = mediaDao.refreshMessage(
+            chatId = chatId,
+            messageId = messageId,
+            item = resolved,
+            preserveMissingIdentity = false,
+            expectedRowMissing = expectedRow == null,
+            expectedRowItemId = expectedRow?.id,
+            expectedRowFullFileId = expectedRow?.tdlibFileId,
+            expectedRowFullRemoteFileId = expectedRow?.remoteFileId,
+            expectedRowThumbnailFileId = expectedRow?.thumbnailFileId,
+            expectedRowThumbnailRemoteFileId = expectedRow?.thumbnailRemoteFileId,
+            expectedRowSnapshot = expectedRow,
+        )
+        requireClientGeneration(id)
+        if (mediaDao.reconciliationPass(chatId)?.status == "DIRTY") syncChannel()
+        failedDownloads.remove(refreshed.tdlibFileId)
+        failedDownloads.remove(refreshed.thumbnailFileId)
+        return refreshed
+    }
+
+    private suspend fun resolveMissingFileId(id: Int, nativeFileId: Int, remoteFileId: String): Int {
+        require(nativeFileId >= 0) { "TDLib returned a negative native file ID." }
+        if (remoteFileId.isNotBlank()) require(isValidRemoteUniqueId(remoteFileId)) {
+            "TDLib returned a malformed remote file identity."
+        }
+        if (nativeFileId > 0) return nativeFileId
+        if (remoteFileId.isBlank()) return 0
+        val file = request(
+            id,
+            JSONObject()
+                .put("@type", "getRemoteFile")
+                .put("remote_file_id", remoteFileId)
+                .put("file_type", JSONObject().put("@type", "fileTypeUnknown")),
+        )
+        val actualRemoteId = file.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
+        if (!isExpectedRemoteFile(actualRemoteId, remoteFileId)) {
+            throw IllegalStateException("TDLib resolved a different remote file identity.")
+        }
+        return file.optInt("id", 0)
     }
 
     override suspend fun uploadSavedMessagesArchive(
@@ -1031,7 +1501,15 @@ class AndroidTdlibController @Inject constructor(
     }
 
     override suspend fun downloadSavedMessagesArchive(archive: SavedMessagesArchive): String {
-        require(archive.chatId != 0L && archive.messageId != 0L)
+        val generation = directDownloadGeneration.get()
+        return directDownloadMutex.withLock {
+            requireDirectDownloadGeneration(generation)
+            downloadSavedMessagesArchiveResolved(archive)
+        }
+    }
+
+    private suspend fun downloadSavedMessagesArchiveResolved(archive: SavedMessagesArchive): String {
+        require(archive.chatId != 0L && isPersistentTdlibMessageId(archive.messageId))
         val id = requireClient()
         val message = request(
             id,
@@ -1050,6 +1528,9 @@ class AndroidTdlibController @Inject constructor(
         }
         val documentFile = message.optJSONObject("content")?.optJSONObject("document")
             ?.optJSONObject("document") ?: throw IllegalStateException("The archive document is missing.")
+        val expectedRemoteId = saved.remoteFileId.takeIf { it.isNotEmpty() }?.also {
+            require(isValidRemoteUniqueId(it)) { "The archive remote file identity is malformed." }
+        }
         val fileId = documentFile.optInt("id", 0)
         val resolvedFile = if (fileId > 0) {
             documentFile
@@ -1064,9 +1545,20 @@ class AndroidTdlibController @Inject constructor(
                     .put("file_type", JSONObject().put("@type", "fileTypeUnknown")),
             )
         }
-        val path = downloadFileById(id, resolvedFile.optInt("id", 0), updateGallery = false)
-            ?: throw IllegalStateException("The Saved Messages archive could not be downloaded completely.")
+        if (expectedRemoteId != null) {
+            val resolvedRemoteId = resolvedFile.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
+            require(isExpectedRemoteFile(resolvedRemoteId, expectedRemoteId)) {
+                "TDLib resolved a different archive file identity."
+            }
+        }
+        val path = downloadFileById(
+            id = id,
+            fileId = resolvedFile.optInt("id", 0),
+            updateGallery = false,
+            expectedRemoteFileId = expectedRemoteId,
+        ) ?: throw IllegalStateException("The Saved Messages archive could not be downloaded completely.")
         val file = File(path)
+        requireClientGeneration(id)
         if (archive.byteCount > 0L) require(file.length() == archive.byteCount) {
             "The downloaded archive size does not match its Saved Messages record."
         }
@@ -1097,7 +1589,7 @@ class AndroidTdlibController @Inject constructor(
     ): SavedMessagesArchive? {
         if (message.optLong("chat_id", 0L) != expectedChatId) return null
         val messageId = message.optLong("id", 0L)
-        if (messageId == 0L) return null
+        if (!isPersistentTdlibMessageId(messageId)) return null
         val content = message.optJSONObject("content") ?: return null
         if (content.optString("@type", "") != "messageDocument") return null
         val caption = content.optJSONObject("caption")?.optString("text", "").orEmpty()
@@ -1115,55 +1607,166 @@ class AndroidTdlibController @Inject constructor(
         )
     }
 
-    private suspend fun downloadFileById(id: Int, fileId: Int, updateGallery: Boolean): String? {
+    private suspend fun downloadFileById(
+        id: Int,
+        fileId: Int,
+        updateGallery: Boolean,
+        expectedRemoteFileId: String? = null,
+        expectedItemId: String? = null,
+        priority: Int = 1,
+        expectedRequestId: Long? = null,
+    ): String? {
         if (fileId <= 0) return null
-        val file = request(
-            id,
-            JSONObject()
-                .put("@type", "downloadFile")
-                .put("file_id", fileId)
-                .put("priority", 1)
-                .put("offset", 0L)
-                .put("limit", 0L)
-                .put("synchronous", true),
-        )
-        if (updateGallery) applyFile(file, id)
-        val local = file.optJSONObject("local") ?: return null
-        val path = local.optString("path", "").orEmpty()
-        return path.takeIf {
-            local.optBoolean("is_downloading_completed", false) == true &&
-                File(it).isFile && File(it).length() > 0L
+        if (expectedItemId?.let { cacheCleanupMediaIds.containsKey(it) } == true ||
+            expectedRequestId != null && cancelRequestedDownloadRequests.containsKey(expectedRequestId)
+        ) throw CancellationException("This download is being cache-cleaned or cancelled.")
+        require(!updateGallery || expectedRemoteFileId?.isNotBlank() == true) {
+            "A gallery download requires an expected remote unique ID."
+        }
+        require(!updateGallery || expectedItemId != null) {
+            "A gallery download requires a stable row identity."
+        }
+        if (expectedRemoteFileId != null) require(isValidRemoteUniqueId(expectedRemoteFileId)) {
+            "A gallery download requires a valid remote unique ID."
+        }
+        if (updateGallery) {
+            require(isPersistentRemoteFileIdentity(fileId, expectedRemoteFileId.orEmpty())) {
+                "A gallery download requires a persistent native/remote identity pair."
+            }
+        }
+        // Every direct download needs an ownership generation, including non-gallery archive
+        // requests. Otherwise a reused native file ID can overlap a gallery request. Worker calls
+        // supply their existing request ID and do not register a second owner here.
+        val ownsRequest = expectedRequestId == null
+        val requestId = expectedRequestId ?: if (ownsRequest) {
+            downloadRequestIds.incrementAndGet()
+        } else {
+            null
+        }
+        if (ownsRequest) {
+            val ownedRequestId = requestId ?: error("A download request ID is required.")
+            synchronized(downloadStateLock) {
+                if (clientId != id || closeRequested.get() || logoutInProgress.get()) {
+                    throw CancellationException("The TDLib client generation changed.")
+                }
+                check(activeDownloadRequests[fileId] == null) {
+                    "The native file ID already has an active download request."
+                }
+                activeDownloadRequests[fileId] = ownedRequestId
+                activeDownloadFileIds[ownedRequestId] = fileId
+                expectedItemId?.let { activeDownloadMedia[ownedRequestId] = it }
+                downloadRequested[fileId] = true
+                downloadKinds[fileId] = DownloadKind.FULL
+            }
+        }
+        try {
+            val sendRequest: ((String) -> Unit)? = requestId?.let { ownedRequestId ->
+                { payload: String ->
+                    sendGuardedDownloadRequest(
+                        id = id,
+                        fileId = fileId,
+                        expectedRequestId = ownedRequestId,
+                        requireActiveRequest = true,
+                        payload = payload,
+                    )
+                }
+            }
+            val file = request(
+                id,
+                JSONObject()
+                    .put("@type", "downloadFile")
+                    .put("file_id", fileId)
+                    .put("priority", priority)
+                    .put("offset", 0L)
+                    .put("limit", 0L)
+                    .put("synchronous", true),
+                sendRequest = sendRequest,
+            )
+            if (file.optInt("id", 0) != fileId) {
+                throw IllegalStateException("TDLib returned a different file than requested.")
+            }
+            val actualRemoteId = file.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
+            if (expectedRemoteFileId != null &&
+                !isExpectedRemoteFile(actualRemoteId, expectedRemoteFileId)
+            ) {
+                throw IllegalStateException("The downloaded file does not match the expected photo.")
+            }
+            if (updateGallery) {
+                val applied = applyFile(
+                    file = file,
+                    expectedClientId = id,
+                    expectedItemId = expectedItemId,
+                    expectedRemoteFileId = expectedRemoteFileId,
+                    expectedRequestId = requestId,
+                )
+                if (!applied) {
+                    throw IllegalStateException("The downloaded file could not be tied to the expected photo.")
+                }
+            }
+            val local = file.optJSONObject("local") ?: return null
+            val path = local.optString("path", "").orEmpty()
+            return path.takeIf {
+                local.optBoolean("is_downloading_completed", false) == true &&
+                    File(it).isFile && File(it).length() > 0L
+            }
+        } finally {
+            if (ownsRequest && requestId != null) clearDownloadRequest(fileId, requestId)
         }
     }
 
     private fun requireClient(): Int = clientId
         ?: throw IllegalStateException("TDLib is not ready.")
 
+    private fun requireClientGeneration(id: Int) {
+        if (clientId != id || closeRequested.get() || logoutInProgress.get()) {
+            throw CancellationException("The TDLib client generation changed.")
+        }
+    }
+
     override fun syncChannel() {
         if (closeRequested.get() || logoutInProgress.get()) return
-        if (syncJob?.isActive == true) return
-        val id = clientId ?: return
-        syncJob = scope.launch {
+        refreshAttemptedMediaIds.clear()
+        syncScheduleJob?.cancel()
+        syncScheduleJob = scope.launch {
+            delay(750L)
+            if (closeRequested.get() || logoutInProgress.get()) return@launch
+            val request = OneTimeWorkRequestBuilder<ChannelSyncWorker>()
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .build()
+            // APPEND ensures a change received during a running pass gets a later clean pass. Room
+            // cursors and the observed-message snapshot make either worker resumable after death.
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                CHANNEL_SYNC_WORK,
+                ExistingWorkPolicy.APPEND,
+                request,
+            )
+        }
+    }
+
+    private fun cancelChannelSync() {
+        syncScheduleJob?.cancel()
+        syncScheduleJob = null
+        try {
+            WorkManager.getInstance(context).cancelUniqueWork(CHANNEL_SYNC_WORK)
+        } catch (_: Exception) {
+            // WorkManager may already be unavailable during process teardown.
+        }
+    }
+
+    /** Runs one durable pass; the WorkManager worker and UI retry share the same mutex. */
+    suspend fun reconcileChannel() {
+        reconciliationMutex.withLock {
+            if (closeRequested.get() || logoutInProgress.get()) {
+                throw CancellationException("Channel synchronization is stopped.")
+            }
             try {
-                if (config.inviteLink.isBlank()) {
-                    throw IllegalStateException("Add telegram.invite_link to local.properties.")
-                }
+                val id = requireClient()
                 mutableSyncState.value = ChannelSyncState(
                     status = ChannelSyncStatus.RESOLVING_CHANNEL,
                     indexedCount = mediaDao.count(),
                     message = "Resolving the configured channel…",
                 )
-                val invite = request(
-                    id,
-                    JSONObject()
-                        .put("@type", "checkChatInviteLink")
-                        .put("invite_link", config.inviteLink),
-                )
-                val inviteType = invite.optJSONObject("type")?.optString("@type", "")
-                if (inviteType != "inviteLinkChatTypeChannel") {
-                    throw IllegalStateException("The configured invite link is not for a channel.")
-                }
-                val accessibleChatId = ensureChannelAccess(id, invite)
+                val accessibleChatId = resolveConfiguredChannel(id)
                 channelId = accessibleChatId
                 mutableSyncState.value = ChannelSyncState(
                     status = ChannelSyncStatus.SYNCING,
@@ -1189,13 +1792,32 @@ class AndroidTdlibController @Inject constructor(
                     status = ChannelSyncStatus.ERROR,
                     message = error.userMessage(),
                 )
+                throw error
             } catch (error: LinkageError) {
                 mutableSyncState.value = mutableSyncState.value.copy(
                     status = ChannelSyncStatus.ERROR,
                     message = "TDLib native sync failed. Cached photos remain available.",
                 )
+                throw error
             }
         }
+    }
+
+    private suspend fun resolveConfiguredChannel(id: Int): Long {
+        if (config.inviteLink.isBlank()) {
+            throw IllegalStateException("Add telegram.invite_link to local.properties.")
+        }
+        val invite = request(
+            id,
+            JSONObject()
+                .put("@type", "checkChatInviteLink")
+                .put("invite_link", config.inviteLink),
+        )
+        val inviteType = invite.optJSONObject("type")?.optString("@type", "")
+        if (inviteType != "inviteLinkChatTypeChannel") {
+            throw IllegalStateException("The configured invite link is not for a channel.")
+        }
+        return ensureChannelAccess(id, invite)
     }
 
     /**
@@ -1240,65 +1862,287 @@ class AndroidTdlibController @Inject constructor(
     }
 
     private suspend fun syncHistory(id: Int, chatId: Long) {
-        for (filter in listOf(PHOTO_FILTER, DOCUMENT_FILTER)) {
-            val saved = mediaDao.syncState(filter)
-            if (saved?.status == "COMPLETE") {
-                // Reconcile the newest page on every ready-state start without discarding the
-                // persisted older-history cursor.
-                fetchHistoryPage(id, chatId, filter, fromMessageId = 0L, persistCursor = false)
-                continue
+        val filters = listOf(PHOTO_FILTER, DOCUMENT_FILTER)
+        val existing = mediaDao.reconciliationPass(chatId)
+        val existingCursors = if (existing == null) {
+            emptyList()
+        } else {
+            mediaDao.reconciliationCursors(chatId)
+        }
+        val cursorStateValid = try {
+            if (existing == null || existing.status == "COMPLETE") {
+                true
+            } else {
+                existing.status in setOf("RUNNING", "DIRTY", "ERROR") &&
+                    existingCursors.size == filters.size &&
+                    existingCursors.all { cursor ->
+                        cursor.passId == existing.passId && cursor.filter in filters &&
+                            (!cursor.complete || cursor.nextFromMessageId == 0L) &&
+                            isValidTdlibMessageId(cursor.nextFromMessageId) &&
+                            parseRequestedCursors(cursor.requestedCursors).all(::isValidTdlibMessageId)
+                    } &&
+                    existingCursors.map { it.filter }.toSet() == filters.toSet()
             }
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+        val hasAmbiguousCursor = try {
+            existing != null && existing.status != "COMPLETE" &&
+                existingCursors.any {
+                    isReconciliationCursorAmbiguous(
+                        nextFromMessageId = it.nextFromMessageId,
+                        complete = it.complete,
+                        requestedCursors = parseRequestedCursors(it.requestedCursors),
+                    )
+                }
+        } catch (_: IllegalArgumentException) {
+            // Corrupt durable cursor data must not prevent recovery; start a fresh snapshot.
+            true
+        }
+        val startFresh = existing == null || existing.status == "COMPLETE" ||
+            existing?.status == "DIRTY" || !cursorStateValid || hasAmbiguousCursor
+        val pass = if (startFresh) {
+            // A fresh observation snapshot never deletes rows by itself. It replaces only the
+            // durable pass/cursor state; finalization remains the sole deletion authority.
+            mediaDao.startReconciliation(chatId, UUID.randomUUID().toString(), filters)
+            mediaDao.reconciliationPass(chatId) ?: error("Reconciliation pass could not be started.")
+        } else {
+            // Resume only a valid, unambiguous committed cursor. An interrupted request starts
+            // fresh above so a response received just before process death cannot be skipped.
+            val previous = requireNotNull(existing)
+            mediaDao.resumeReconciliation(
+                chatId = chatId,
+                passId = previous.passId,
+                expectedStatus = previous.status,
+                expectedUpdatedAt = previous.updatedAt,
+            )
+        }
 
-            var cursor = saved?.nextFromMessageId ?: 0L
-            val requestedCursors = mutableSetOf<Long>()
-            while (true) {
-                // The server can repeat an inclusive boundary. Never issue the same cursor twice.
-                if (!requestedCursors.add(cursor)) break
-                val page = fetchHistoryPage(
-                    id = id,
-                    chatId = chatId,
-                    filter = filter,
-                    fromMessageId = cursor,
-                    persistCursor = true,
-                    requestedCursors = requestedCursors,
-                )
-                if (page.nextFromMessageId == 0L) break
-                cursor = page.nextFromMessageId
+        try {
+            for (filter in filters) {
+                var cursor = mediaDao.reconciliationCursors(chatId).first { it.filter == filter }
+                val requestedCursors = parseRequestedCursors(cursor.requestedCursors)
+                    .map(::nextTdlibServerMessageId).toMutableSet()
+                while (!cursor.complete) {
+                    val fromMessageId = cursor.nextFromMessageId
+                    val requestCursor = nextTdlibServerMessageId(fromMessageId)
+                    if (requestCursor in requestedCursors) {
+                        throw IllegalStateException("TDLib history cursor did not advance.")
+                    }
+                    cursor = fetchReconciliationPage(
+                        id = id,
+                        chatId = chatId,
+                        filter = filter,
+                        fromMessageId = fromMessageId,
+                        passId = pass.passId,
+                        requestedCursors = requestedCursors.toSet(),
+                    )
+                    requestedCursors.clear()
+                    requestedCursors.addAll(
+                        parseRequestedCursors(cursor.requestedCursors).map(::nextTdlibServerMessageId),
+                    )
+                }
             }
+            val confirmedRemovalMessageIds = verifyReconciliationRemovals(id, chatId, pass.passId)
+            requireClientGeneration(id)
+            mediaDao.finalizeReconciliation(
+                chatId = chatId,
+                passId = pass.passId,
+                filters = filters,
+                confirmedRemovalMessageIds = confirmedRemovalMessageIds,
+                expectedPassUpdatedAt = pass.updatedAt,
+            )
+        } catch (error: CancellationException) {
+            // Leave RUNNING state and the last committed page for the next worker.
+            throw error
+        } catch (error: Exception) {
+            val current = mediaDao.reconciliationPass(chatId)
+            if (current?.passId == pass.passId && current.status == "RUNNING") {
+                mediaDao.replaceReconciliationPass(
+                    current.copy(
+                        status = "ERROR",
+                        error = error.userMessage(),
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+            throw error
         }
     }
 
-    private suspend fun fetchHistoryPage(
+    /**
+     * TDLib can advance past raw messages which it later filters out of the JSON array. Verify
+     * every remaining local candidate directly instead of treating an omitted ID as proof of
+     * deletion. A late media observation protects the row; only confirmed missing/non-media IDs
+     * are authorized for cleanup.
+     */
+    private suspend fun verifyReconciliationRemovals(
+        id: Int,
+        chatId: Long,
+        passId: String,
+    ): List<Long> {
+        val candidates = mediaDao.reconciliationDeletionCandidates(chatId, passId)
+        val confirmedRemovalMessageIds = mutableListOf<Long>()
+        for (candidate in candidates) {
+            if (!isPersistentTdlibMessageId(candidate.messageId)) {
+                // Temporary/local IDs are not valid observation keys or proof that a persistent
+                // channel row is gone. Leave the row unconfirmed so it cannot be deleted.
+                continue
+            }
+            val message = try {
+                request(
+                    id,
+                    JSONObject()
+                        .put("@type", "getMessage")
+                        .put("chat_id", chatId)
+                        .put("message_id", candidate.messageId),
+                )
+            } catch (error: TdlibRequestException) {
+                if (error.code != 404) throw error
+                mediaDao.recordReconciliationObservation(
+                    chatId = chatId,
+                    passId = passId,
+                    messageId = candidate.messageId,
+                    item = null,
+                    isMedia = false,
+                )
+                confirmedRemovalMessageIds += candidate.messageId
+                continue
+            }
+            requireClientGeneration(id)
+            if (message.optLong("chat_id", 0L) != chatId ||
+                message.optLong("id", 0L) != candidate.messageId
+            ) {
+                throw IllegalStateException("TDLib returned a different channel message during cleanup.")
+            }
+            val item = TdlibMessageMapper.toMediaItem(message, expectedChatId = chatId)
+                ?.takeIf(::hasCompleteGalleryIdentity)
+            val galleryMessage = isGalleryMessage(message)
+            val knownNonGallery = isKnownNonGalleryMessage(message)
+            mediaDao.recordReconciliationObservation(
+                chatId = chatId,
+                passId = passId,
+                messageId = candidate.messageId,
+                item = item,
+                // Unknown, malformed, and gallery payloads are not deletion proof. Protect the
+                // row and let a later complete pass refresh or explicitly remove it.
+                isMedia = item != null || galleryMessage || !knownNonGallery,
+            )
+            if (item == null && !galleryMessage && knownNonGallery) {
+                confirmedRemovalMessageIds += candidate.messageId
+            }
+        }
+        return confirmedRemovalMessageIds
+    }
+
+    private suspend fun fetchReconciliationPage(
         id: Int,
         chatId: Long,
         filter: String,
         fromMessageId: Long,
-        persistCursor: Boolean,
-        requestedCursors: Set<Long> = emptySet(),
-    ): HistoryPage {
+        passId: String,
+        requestedCursors: Set<Long>,
+    ): ChannelReconciliationCursorEntity {
+        val previousCursor = mediaDao.reconciliationCursors(chatId).first { it.filter == filter }
+        require(
+            previousCursor.passId == passId && !previousCursor.complete &&
+                previousCursor.nextFromMessageId == fromMessageId,
+        )
+        val requestCursor = nextTdlibServerMessageId(fromMessageId)
+        val attemptedCursors = requestedCursors + requestCursor
+        // Commit the attempt before network I/O. If this page is interrupted, the next pass must
+        // start a fresh observation snapshot rather than assume the uncommitted page was seen.
+        mediaDao.recordReconciliationRequest(
+            chatId = chatId,
+            passId = passId,
+            filter = filter,
+            expectedNextFromMessageId = previousCursor.nextFromMessageId,
+            expectedRequestedCursors = previousCursor.requestedCursors,
+            requestedCursors = encodeRequestedCursors(attemptedCursors),
+        )
         val response = request(
             id,
-            historyRequest(chatId, fromMessageId, PAGE_SIZE, filter),
+            historyRequest(chatId, requestCursor, PAGE_SIZE, filter),
         )
-        val messages = response.optJSONArray("messages")?.messages().orEmpty()
-        val items = messages.mapNotNull { message ->
-            TdlibMessageMapper.toMediaItem(message, expectedChatId = chatId)
+        requireClientGeneration(id)
+        val messageArray = response.optJSONArray("messages")
+            ?: throw IllegalStateException("TDLib history response is missing messages.")
+        val nextCursorValue = response.opt("next_from_message_id")
+        if (nextCursorValue !is Number) {
+            throw IllegalStateException("TDLib history response has an invalid next cursor.")
         }
-        val nextCursor = response.optLong("next_from_message_id", 0L)
-        val cursorPosition = resolveHistoryCursor(
-            nextFromMessageId = nextCursor,
-            messageCount = messages.size,
-            cursorAlreadyRequested = nextCursor in requestedCursors,
+        val nextFromMessageId = response.optLong("next_from_message_id", 0L)
+        val messages = messageArray.messages()
+        if (messages.size != messageArray.length()) {
+            throw IllegalStateException("TDLib history response contains an invalid message.")
+        }
+        val items = mutableListOf<MediaItemEntity>()
+        val seenMessages = mutableListOf<ChannelReconciledMessageEntity>()
+        val messageIds = mutableSetOf<Long>()
+        messages.forEach { message ->
+            val messageChatId = message.optLong("chat_id", 0L)
+            val messageId = message.optLong("id", 0L)
+            if (messageChatId != chatId || !isPersistentTdlibMessageId(messageId) ||
+                message.optJSONObject("content") == null
+            ) {
+                throw IllegalStateException("TDLib returned an invalid persistent channel message.")
+            }
+            if (!messageIds.add(messageId)) {
+                throw IllegalStateException("TDLib returned a duplicate message in one history page.")
+            }
+            val galleryMessage = isGalleryMessage(message)
+            val knownNonGallery = isKnownNonGalleryMessage(message)
+            val item = TdlibMessageMapper.toMediaItem(message, expectedChatId = chatId)
+                ?.takeIf(::hasCompleteGalleryIdentity)
+            if (item == null && (galleryMessage || !knownNonGallery)) {
+                // Incomplete, unknown, and malformed gallery evidence is not deletion proof.
+                // Record media evidence and retain any existing row for a later verified refresh.
+                seenMessages += ChannelReconciledMessageEntity(
+                    passId = passId,
+                    chatId = chatId,
+                    messageId = messageId,
+                    isMedia = true,
+                )
+                return@forEach
+            }
+            item?.let { items += it }
+            seenMessages += ChannelReconciledMessageEntity(
+                passId = passId,
+                chatId = chatId,
+                messageId = messageId,
+                isMedia = item != null,
+            )
+        }
+        val position = resolveReconciliationCursor(
+            nextFromMessageId = nextFromMessageId,
+            requestedCursors = attemptedCursors,
         )
-        val complete = cursorPosition.complete
-        val storedCursor = cursorPosition.nextFromMessageId
-        mediaDao.saveBatch(
+        val updatedCursor = previousCursor.copy(
+            nextFromMessageId = position.nextFromMessageId,
+            complete = position.complete,
+            requestedCursors = encodeRequestedCursors(attemptedCursors),
+            updatedAt = System.currentTimeMillis(),
+        )
+        requireClientGeneration(id)
+        mediaDao.saveReconciliationPage(
             chatId = chatId,
-            items = items,
+            passId = passId,
             filter = filter,
-            nextCursor = if (persistCursor) storedCursor else null,
-            complete = complete,
+            requestedFromMessageId = fromMessageId,
+            items = items,
+            seenMessages = seenMessages,
+            nextCursor = position.nextFromMessageId,
+            complete = position.complete,
+            requestedCursors = updatedCursor.requestedCursors,
         )
+        items.forEach { item ->
+            failedDownloads.remove(item.tdlibFileId)
+            failedDownloads.remove(item.thumbnailFileId)
+        }
+        seenMessages.filter { it.isMedia }.forEach { seen ->
+            // A protected/incomplete item may become refreshable on the next visible snapshot.
+            refreshAttemptedMediaIds.remove("$chatId:${seen.messageId}")
+        }
         phase5WorkScheduler.scheduleSmartIndex()
         faceIndexingController.schedule()
         // Indexing is deliberately separate from downloading. The visible grid supplies
@@ -1311,7 +2155,7 @@ class AndroidTdlibController @Inject constructor(
             totalMessages = total,
             message = "Indexed ${items.size} messages from this page.",
         )
-        return HistoryPage(storedCursor, messages.size)
+        return updatedCursor
     }
 
     private fun historyRequest(
@@ -1330,39 +2174,58 @@ class AndroidTdlibController @Inject constructor(
         .put("limit", limit)
         .put("filter", JSONObject().put("@type", filter))
 
-    private fun onNewMessage(message: JSONObject) {
+    private fun onNewMessage(message: JSONObject, expectedClientId: Int) {
+        if (clientId != expectedClientId) return
         scope.launch {
+            if (clientId != expectedClientId || closeRequested.get() || logoutInProgress.get()) return@launch
             try {
-                indexMessage(message)
+                indexMessage(message, expectedClientId)
             } catch (error: Exception) {
                 // A malformed live update must not stop the receive loop or background sync.
             }
         }
     }
 
-    private fun onMessageChanged(chatId: Long, messageId: Long) {
-        if (chatId == 0L || messageId == 0L || chatId != channelId) return
+    private fun onMessageChanged(chatId: Long, messageId: Long, expectedClientId: Int) {
+        if (chatId == 0L || messageId == 0L || chatId != channelId ||
+            clientId != expectedClientId
+        ) return
         scope.launch {
+            if (clientId != expectedClientId) return@launch
             try {
                 val message = request(
-                    requireClient(),
+                    expectedClientId,
                     JSONObject()
                         .put("@type", "getMessage")
                         .put("chat_id", chatId)
                         .put("message_id", messageId),
                 )
-                indexMessage(message)
+                if (clientId != expectedClientId) return@launch
+                if (message.optLong("chat_id", 0L) != chatId ||
+                    message.optLong("id", 0L) != messageId
+                ) {
+                    throw IllegalStateException("TDLib returned a different channel message.")
+                }
+                indexMessage(message, expectedClientId)
             } catch (error: TdlibRequestException) {
-                if (error.code == 404) mediaDao.deleteMessage(chatId, messageId)
+                // A missing remote message is reconciled only after a complete clean pass.
+                if (error.code == 404 && clientId == expectedClientId) {
+                    try {
+                        mediaDao.markReconciliationDirty(chatId, System.currentTimeMillis())
+                    } catch (_: Exception) {
+                        return@launch
+                    }
+                    if (clientId == expectedClientId) syncChannel()
+                }
             } catch (error: Exception) {
                 // The next sync/page or a subsequent update can retry this refresh.
             }
         }
     }
 
-    private fun onMessagesDeleted(update: JSONObject) {
+    private fun onMessagesDeleted(update: JSONObject, expectedClientId: Int) {
         val chatId = update.optLong("chat_id", 0L)
-        if (chatId == 0L || chatId != channelId) return
+        if (chatId == 0L || chatId != channelId || clientId != expectedClientId) return
         val ids = update.optJSONArray("message_ids")?.let { array ->
             buildList<Long> {
                 for (index in 0 until array.length()) {
@@ -1372,42 +2235,84 @@ class AndroidTdlibController @Inject constructor(
             }
         }.orEmpty()
         if (ids.isEmpty()) return
+        // Do not delete local rows in the receive loop. Invalidate an active snapshot before
+        // scheduling the clean pass that owns removal and protects local-only edited copies.
         scope.launch {
+            if (clientId != expectedClientId) return@launch
             try {
-                mediaDao.deleteMessages(chatId, ids)
-            } catch (error: Exception) {
-                // Keep the receive loop alive; a later sync can reconcile the deletion.
+                mediaDao.markReconciliationDirty(chatId, System.currentTimeMillis())
+            } catch (_: Exception) {
+                return@launch
             }
+            if (clientId == expectedClientId) syncChannel()
         }
     }
 
-    private suspend fun indexMessage(message: JSONObject) {
-        if (closeRequested.get() || logoutInProgress.get()) return
+    private suspend fun indexMessage(message: JSONObject, expectedClientId: Int) {
+        if (clientId != expectedClientId || closeRequested.get() || logoutInProgress.get()) return
         val chatId = channelId ?: return
         if (message.optLong("chat_id", 0L) != chatId) return
         val messageId = message.optLong("id", 0L)
-        if (messageId == 0L) return
+        if (!isPersistentTdlibMessageId(messageId)) return
         val item = TdlibMessageMapper.toMediaItem(message, expectedChatId = chatId)
-        mediaDao.saveLiveMessage(chatId, messageId, item)
+            ?.takeIf(::hasCompleteGalleryIdentity)
+        if (item == null) {
+            // Invalidate any active snapshot before scheduling a fresh full pass. Invalid
+            // gallery payloads are protected by that pass rather than written over cached rows.
+            if (clientId != expectedClientId) return
+            mediaDao.saveLiveMessage(chatId, messageId, null)
+            if (clientId == expectedClientId) syncChannel()
+            return
+        }
+        if (clientId != expectedClientId) return
+        val invalidatedPass = mediaDao.saveLiveMessage(chatId, messageId, item)
+        if (clientId != expectedClientId) return
+        if (invalidatedPass) syncChannel()
         phase5WorkScheduler.scheduleSmartIndex()
         faceIndexingController.schedule()
     }
 
     override fun setVisibleItems(items: List<VisibleMediaDownload>) {
         if (closeRequested.get() || logoutInProgress.get()) return
-        val nextItems = items.associateBy { it.mediaId }
+        val nextItems = withoutAmbiguousFileIds(
+            items.filterNot {
+                it.mediaId.startsWith("local:") || it.mediaId.startsWith("portable:")
+            },
+        ).associateBy { it.mediaId }
+        synchronized(downloadStateLock) {
         val previousIds = visibleFileIds.keys.toSet()
         val nextIds = visibleDownloadFileIds(nextItems.values.toList())
 
+        visibleMediaIds.clear()
+        visibleItems.clear()
+        nextItems.keys.forEach { visibleMediaIds[it] = true }
+        nextItems.values.forEach { visibleItems[it.mediaId] = it }
         visibleFileIds.clear()
         nextIds.forEach { visibleFileIds[it] = true }
 
         offscreenFileIds(previousIds, nextItems.values.toList()).forEach { fileId ->
-            activeDownloadRequests.remove(fileId)
-            downloadRequested.remove(fileId)
-            downloadKinds.remove(fileId)
-            failedDownloads.remove(fileId)
-            cancelDownload(fileId)
+            // The file ID, not merely the media row, defines the download window. If a refresh
+            // changed the ID, cancel the stale request and let the new snapshot queue its ID.
+            val requestId = activeDownloadRequests[fileId]
+            if (requestId != null) {
+                cancelDownloadAndForget(fileId, requestId)
+            } else {
+                downloadRequested.remove(fileId)
+                downloadKinds.remove(fileId)
+                failedDownloads.remove(fileId)
+                cancelDownload(fileId, null)
+            }
+        }
+        // A refreshed numeric ID can differ from the ID in the last Room snapshot. Cancel the
+        // current request as well when its media item has left the visible window.
+        activeDownloadMedia.entries.filter { it.value !in nextItems.keys }.forEach { entry ->
+            val requestId = entry.key
+            val fileId = activeDownloadFileIds[requestId]
+            if (fileId != null && activeDownloadRequests[fileId] == requestId) {
+                cancelDownloadAndForget(fileId, requestId)
+            } else if (fileId != null) {
+                clearDownloadRequest(fileId, requestId)
+            }
         }
         nextItems.values.forEachIndexed { index, item ->
             val fullReady = item.fullPath?.let { File(it).isFile } == true
@@ -1415,41 +2320,293 @@ class AndroidTdlibController @Inject constructor(
                 fullReady && item.fullFileId == item.thumbnailFileId
             val thumbnailPriority = thumbnailDownloadPriority(index)
             val fullPriority = fullDownloadPriority(index)
+            if ((!fullReady && item.fullFileId <= 0) ||
+                (!thumbnailReady && item.thumbnailFileId <= 0)
+            ) {
+                refreshVisibleItem(item)
+            }
             if (!thumbnailReady && item.thumbnailFileId > 0) {
-                enqueueDownload(item.thumbnailFileId, DownloadKind.THUMBNAIL, thumbnailPriority)
+                enqueueDownload(item.thumbnailFileId, DownloadKind.THUMBNAIL, thumbnailPriority, item)
             }
             if (!fullReady && item.fullFileId > 0 && item.fullFileId != item.thumbnailFileId) {
-                enqueueDownload(item.fullFileId, DownloadKind.FULL, fullPriority)
+                enqueueDownload(item.fullFileId, DownloadKind.FULL, fullPriority, item)
             } else if (!fullReady && item.fullFileId > 0) {
                 // A photo with only one size uses the same file for both stages.
-                enqueueDownload(item.fullFileId, DownloadKind.FULL, fullPriority)
+                enqueueDownload(item.fullFileId, DownloadKind.FULL, fullPriority, item)
+            }
+        }
+        }
+    }
+
+    /** Resolves missing process-local IDs without issuing a download from a stale/empty ID. */
+    private fun refreshVisibleItem(item: VisibleMediaDownload) {
+        if (cacheCleanupMediaIds.containsKey(item.mediaId)) {
+            refreshAttemptedMediaIds.remove(item.mediaId)
+            return
+        }
+        if (item.mediaId.startsWith("local:") || item.mediaId.startsWith("portable:") ||
+            item.chatId == 0L || !isPersistentTdlibMessageId(item.messageId) ||
+            refreshAttemptedMediaIds.containsKey(item.mediaId)
+        ) return
+        if (refreshingMediaIds.putIfAbsent(item.mediaId, true) != null) return
+        if (refreshAttemptedMediaIds.putIfAbsent(item.mediaId, true) != null) {
+            refreshingMediaIds.remove(item.mediaId)
+            return
+        }
+        val generation = directDownloadGeneration.get()
+        scope.launch {
+            try {
+                val id = clientId
+                if (id == null) {
+                    // A pre-authorization visible snapshot must be retryable after ready.
+                    refreshAttemptedMediaIds.remove(item.mediaId)
+                    return@launch
+                }
+                // Visible refreshes are direct Room-writing operations too. Serialize them with
+                // cache cleanup so an in-flight getMessage cannot restore a deleted cache path.
+                directDownloadMutex.withLock {
+                    if (cacheCleanupMediaIds.containsKey(item.mediaId)) {
+                        refreshAttemptedMediaIds.remove(item.mediaId)
+                        return@withLock
+                    }
+                    requireDirectDownloadGeneration(generation)
+                    val fullReady = item.fullPath?.let { File(it).isFile } == true
+                    val thumbnailReady = item.thumbnailPath?.let { File(it).isFile } == true ||
+                        fullReady && item.fullFileId == item.thumbnailFileId
+                    refreshMessageForDownload(
+                        id = id,
+                        chatId = item.chatId,
+                        messageId = item.messageId,
+                        expectedRemoteFileId = item.fullRemoteFileId.takeIf {
+                            !fullReady && it.isNotEmpty()
+                        },
+                        expectedThumbnailRemoteFileId = item.thumbnailRemoteFileId.takeIf {
+                            !thumbnailReady && it.isNotEmpty()
+                        },
+                    )
+                }
+            } catch (_: CancellationException) {
+                // A later reconciliation or visible-window refresh can retry.
+            } catch (_: Exception) {
+                // Keep the cached row; a later reconciliation can retry without deleting it.
+            } catch (_: LinkageError) {
+                // Native failure likewise leaves the durable row untouched.
+            } finally {
+                if (directDownloadGeneration.get() != generation) {
+                    refreshAttemptedMediaIds.remove(item.mediaId)
+                }
+                refreshingMediaIds.remove(item.mediaId)
             }
         }
     }
 
-    private fun enqueueDownload(fileId: Int, kind: DownloadKind, priority: Int) {
+    private fun enqueueDownload(
+        fileId: Int,
+        kind: DownloadKind,
+        priority: Int,
+        item: VisibleMediaDownload,
+    ) {
         if (closeRequested.get() || logoutInProgress.get() || fileId <= 0) return
-        if (!visibleFileIds.containsKey(fileId) || failedDownloads.containsKey(fileId)) return
-        downloadKinds[fileId] = kind
-        if (downloadRequested.putIfAbsent(fileId, true) != null) return
+        if (item.chatId == 0L || !isPersistentTdlibMessageId(item.messageId)) return
         val requestId = downloadRequestIds.incrementAndGet()
-        activeDownloadRequests[fileId] = requestId
-        if (downloadQueue.trySend(DownloadRequest(fileId, kind, priority, requestId)).isFailure) {
-            activeDownloadRequests.remove(fileId, requestId)
-            downloadRequested.remove(fileId)
+        synchronized(downloadStateLock) {
+            if (closeRequested.get() || logoutInProgress.get() ||
+                cacheCleanupMediaIds.containsKey(item.mediaId) ||
+                !visibleFileIds.containsKey(fileId) || failedDownloads.containsKey(fileId)
+            ) return
+            // Do not overwrite the kind or ownership of an existing request for this native ID.
+            if (activeDownloadRequests.containsKey(fileId)) return
+            if (downloadRequested[fileId] == true) {
+                // A queued marker without an active owner is stale; the new request ID will make
+                // any old queue entry fail its generation check.
+                downloadRequested.remove(fileId, true)
+                downloadKinds.remove(fileId)
+            }
+            if (downloadRequested.putIfAbsent(fileId, true) != null) return
+            downloadKinds[fileId] = kind
+            activeDownloadRequests[fileId] = requestId
+            activeDownloadMedia[requestId] = item.mediaId
+            activeDownloadFileIds[requestId] = fileId
+            if (downloadQueue.trySend(DownloadRequest(fileId, kind, priority, requestId, item)).isFailure) {
+                activeDownloadRequests.remove(fileId, requestId)
+                activeDownloadMedia.remove(requestId)
+                activeDownloadFileIds.remove(requestId)
+                downloadRequested.remove(fileId, true)
+                downloadKinds.remove(fileId)
+            }
         }
     }
 
     private fun clearDownloadRequest(fileId: Int, requestId: Long) {
-        if (activeDownloadRequests.remove(fileId, requestId)) {
-            downloadRequested.remove(fileId)
+        synchronized(downloadStateLock) {
+            val currentFileId = activeDownloadFileIds[requestId] ?: fileId
+            val currentOwner = activeDownloadRequests[currentFileId]
+            val replacedByNewOwner = currentOwner != null && currentOwner != requestId
+            // Native cancellation is still in flight while this request owns the ID. A different
+            // owner proves that the old handle is stale and may be abandoned without touching the
+            // replacement's state; an unowned handle remains fail-closed during cancellation.
+            if (cancellingDownloadRequests.containsKey(requestId) && !replacedByNewOwner) return
+            // A file ID can be reused by a newer request. Preserve a different owner's state,
+            // but also clean stale queued state when this request's active entry is already gone.
+            val originalOwner = activeDownloadRequests[fileId]
+            if (currentOwner == requestId) activeDownloadRequests.remove(currentFileId, requestId)
+            if (fileId != currentFileId && originalOwner == requestId) {
+                activeDownloadRequests.remove(fileId, requestId)
+            }
+            activeDownloadMedia.remove(requestId)
+            activeDownloadFileIds.remove(requestId)
+
+            fun clearFileState(id: Int, owner: Long?) {
+                if (owner == null || owner == requestId) {
+                    downloadRequested.remove(id, true)
+                    downloadKinds.remove(id)
+                }
+            }
+            clearFileState(currentFileId, currentOwner)
+            if (fileId != currentFileId) clearFileState(fileId, originalOwner)
+            if (replacedByNewOwner) {
+                cancellingDownloadRequests.remove(requestId, true)
+                cancelRequestedDownloadRequests.remove(requestId, true)
+            }
         }
     }
 
-    private fun cancelDownload(fileId: Int) {
+    /** Finishes ownership cleanup only after native cancellation or a confirmed completed request. */
+    private fun finishDownloadCancellation(fileId: Int, requestId: Long): Boolean {
+        synchronized(downloadStateLock) {
+            val trackedFileId = activeDownloadFileIds[requestId] ?: fileId
+            val trackedOwner = activeDownloadRequests[trackedFileId]
+            val originalOwner = activeDownloadRequests[fileId]
+            if (trackedOwner != null && trackedOwner != requestId ||
+                fileId != trackedFileId && originalOwner != null && originalOwner != requestId
+            ) return false
+            // Keep cancelRequested set until ownership is gone, so a worker cannot send a
+            // replacement download in the small interval between these two cleanup steps.
+            cancellingDownloadRequests.remove(requestId, true)
+            clearDownloadRequest(trackedFileId, requestId)
+            if (fileId != trackedFileId) clearDownloadRequest(fileId, requestId)
+            downloadRequested.remove(trackedFileId, true)
+            downloadKinds.remove(trackedFileId)
+            failedDownloads.remove(trackedFileId, true)
+            cancelRequestedDownloadRequests.remove(requestId, true)
+            return true
+        }
+    }
+
+    /** Keeps the request handle alive until native cancellation has completed. */
+    private fun cancelDownloadAndForget(fileId: Int, requestId: Long) {
+        val id = clientId ?: return
+        val cancellation = CompletableDeferred<Unit>()
+        var registered = false
+        synchronized(downloadStateLock) {
+            cancelRequestedDownloadRequests[requestId] = true
+            if (!downloadCancellations.containsKey(requestId)) {
+                // A marker without a deferred belongs to a failed earlier attempt. Keep it so the
+                // worker stays paused, but allow this attempt to replace the completed waiter.
+                cancellingDownloadRequests[requestId] = true
+                downloadCancellations[requestId] = cancellation
+                registered = true
+            }
+        }
+        if (!registered) return
+        scope.launch {
+            val cancelledFileId = activeDownloadFileIds[requestId] ?: fileId
+            var confirmed = false
+            try {
+                cancelDownloadAndWait(id, cancelledFileId, requestId)
+                confirmed = true
+            } catch (_: CancellationException) {
+                // If a replacement owns the native ID, abandon only the stale old handle. If the
+                // old request still owns it (or is unowned), clearDownloadRequest stays fail-closed.
+                clearDownloadRequest(cancelledFileId, requestId)
+            } catch (_: Exception) {
+                // Keep the marker: cache cleanup must retry or fail rather than delete under work.
+            } catch (_: LinkageError) {
+                // Native failure likewise leaves the ownership handle in place.
+            }
+            try {
+                if (confirmed && clientId == id && !closeRequested.get() && !logoutInProgress.get()) {
+                    val finished = finishDownloadCancellation(cancelledFileId, requestId)
+                    if (finished) {
+                        // Reapply before waking cleanup waiters. If this creates a replacement
+                        // request, cancelDownloadForItem observes it in the next quiescence round.
+                        val snapshot = visibleItems.values.toList()
+                        if (snapshot.isNotEmpty()) setVisibleItems(snapshot)
+                    }
+                }
+            } finally {
+                downloadCancellations.remove(requestId, cancellation)
+                cancellation.complete(Unit)
+            }
+        }
+    }
+
+    /** Sends only while the expected request generation still owns this native file ID. */
+    private fun sendGuardedDownloadRequest(
+        id: Int,
+        fileId: Int,
+        expectedRequestId: Long?,
+        requireActiveRequest: Boolean,
+        payload: String,
+        allowCancellation: Boolean = false,
+    ) {
+        synchronized(downloadStateLock) {
+            if (!allowCancellation && expectedRequestId != null &&
+                cancelRequestedDownloadRequests.containsKey(expectedRequestId)
+            ) {
+                throw CancellationException("Download cancellation was requested.")
+            }
+            val currentRequestId = activeDownloadRequests[fileId]
+            val allowed = when {
+                requireActiveRequest -> currentRequestId == expectedRequestId
+                expectedRequestId != null -> currentRequestId == null || currentRequestId == expectedRequestId
+                else -> currentRequestId == null
+            }
+            if (!allowed) throw CancellationException("The download request generation changed.")
+            JsonClient.send(id, payload)
+        }
+    }
+
+    /** Waits for native cancellation before a caller removes the corresponding cache file. */
+    private suspend fun cancelDownloadAndWait(
+        id: Int,
+        fileId: Int,
+        expectedRequestId: Long,
+    ) {
+        if (clientId != id || closeRequested.get() || logoutInProgress.get()) {
+            throw CancellationException("The TDLib client generation changed during cancellation.")
+        }
+        try {
+            request(
+                id,
+                JSONObject()
+                    .put("@type", "cancelDownloadFile")
+                    .put("file_id", fileId)
+                    .put("only_if_pending", false),
+                allowFloodWait = false,
+                sendRequest = { payload ->
+                    sendGuardedDownloadRequest(
+                        id = id,
+                        fileId = fileId,
+                        expectedRequestId = expectedRequestId,
+                        requireActiveRequest = true,
+                        payload = payload,
+                        allowCancellation = true,
+                    )
+                },
+            )
+        } catch (error: TdlibRequestException) {
+            // An already-completed or unknown native download cannot be cancelled; its request
+            // ownership is still cleared by the caller, but other errors abort cache cleanup.
+            if (error.code != 404) throw error
+        }
+    }
+
+    private fun cancelDownload(fileId: Int, expectedRequestId: Long? = null) {
         val id = clientId ?: return
         // v1.8.72: false also stops requests already sent to the server; true would only
-        // cancel work that has not started yet.
+        // cancel work that has not started yet. The send guard prevents an old cancellation
+        // from stopping a newer request which reused the same numeric ID.
         sendFireAndForget(
             id,
             JSONObject()
@@ -1458,21 +2615,46 @@ class AndroidTdlibController @Inject constructor(
                 .put("only_if_pending", false),
             reportErrors = false,
             allowFloodWait = false,
+                sendRequest = { payload ->
+                    sendGuardedDownloadRequest(
+                        id = id,
+                        fileId = fileId,
+                        expectedRequestId = expectedRequestId,
+                        requireActiveRequest = false,
+                        payload = payload,
+                        allowCancellation = true,
+                    )
+                },
         )
     }
 
-    private fun resetDownloadWorkers() {
+    private fun resetDownloadWorkers(preserveVisible: Boolean = false) {
         downloadWorkersJob?.cancel()
         downloadWorkersJob = null
         downloadWorkersStarted.set(false)
-        activeDownloadRequests.clear()
-        downloadRequested.clear()
-        downloadKinds.clear()
-        failedDownloads.clear()
-        visibleFileIds.clear()
-        while (downloadQueue.tryReceive().isSuccess) {
-            // Discard work belonging to the closed TDLib session.
+        val cancellationWaiters = downloadCancellations.values.toList()
+        synchronized(downloadStateLock) {
+            cancellingDownloadRequests.clear()
+            cancelRequestedDownloadRequests.clear()
+            downloadCancellations.clear()
+            activeDownloadRequests.clear()
+            activeDownloadMedia.clear()
+            activeDownloadFileIds.clear()
+            downloadRequested.clear()
+            downloadKinds.clear()
+            failedDownloads.clear()
+            if (!preserveVisible) {
+                visibleFileIds.clear()
+                visibleMediaIds.clear()
+                visibleItems.clear()
+            }
+            refreshingMediaIds.clear()
+            refreshAttemptedMediaIds.clear()
+            while (downloadQueue.tryReceive().isSuccess) {
+                // Discard work belonging to the closed TDLib session.
+            }
         }
+        cancellationWaiters.forEach { it.complete(Unit) }
     }
 
     private fun ensureDownloadWorkers() {
@@ -1483,57 +2665,193 @@ class AndroidTdlibController @Inject constructor(
                 launch {
                     for (download in downloadQueue) {
                         val requestId = download.requestId
+                        if (cancellingDownloadRequests.containsKey(requestId)) continue
                         // A stale queue entry must not clear or fail a newer request for the same file.
-                        if (activeDownloadRequests[download.fileId] != requestId) continue
+                        if (activeDownloadRequests[download.fileId] != requestId) {
+                            clearDownloadRequest(download.fileId, requestId)
+                            continue
+                        }
                         val id = clientId
-                        if (id == null || !visibleFileIds.containsKey(download.fileId) ||
+                        if (id == null || !visibleMediaIds.containsKey(download.media.mediaId) ||
                             downloadRequested[download.fileId] != true
                         ) {
                             clearDownloadRequest(download.fileId, requestId)
                             continue
                         }
+                        var attemptedFileId = download.fileId
+                        var attemptedItemId: String? = null
+                        var attemptedRemoteId: String? = null
                         try {
-                            // A bounded synchronous worker makes completion deterministic. The
-                            // visibility and generation checks drop stale work after a fast fling.
-                            val file = request(
-                                id,
-                                JSONObject()
-                                    .put("@type", "downloadFile")
-                                    .put("file_id", download.fileId)
-                                    .put("priority", download.priority)
-                                    .put("offset", 0L)
-                                    .put("limit", 0L)
-                                    .put("synchronous", true),
+                            if (cacheCleanupMediaIds.containsKey(download.media.mediaId)) {
+                                // Keep the ownership handle until cleanup cancels it; clearing it
+                                // here could authorize deletion while native work is still active.
+                                throw CancellationException("This media row is being cache-cleaned.")
+                            }
+                            // getMessage is mandatory before every channel download. It refreshes
+                            // both variants and clears a stored FAILED state for the new identity.
+                            val expectedFullRemoteId = download.media.fullRemoteFileId.takeIf {
+                                it.isNotEmpty()
+                            }
+                            val expectedThumbnailRemoteId =
+                                download.media.thumbnailRemoteFileId.takeIf {
+                                    it.isNotEmpty()
+                                }
+                            val refreshed = refreshMessageForDownload(
+                                id = id,
+                                chatId = download.media.chatId,
+                                messageId = download.media.messageId,
+                                expectedRemoteFileId = if (download.kind == DownloadKind.FULL) {
+                                    expectedFullRemoteId
+                                } else {
+                                    null
+                                },
+                                expectedThumbnailRemoteFileId = if (
+                                    download.kind == DownloadKind.THUMBNAIL
+                                ) {
+                                    expectedThumbnailRemoteId
+                                } else {
+                                    null
+                                },
                             )
-                            applyFile(file, id)
+                            if (cacheCleanupMediaIds.containsKey(download.media.mediaId)) {
+                                throw CancellationException("This media row is being cache-cleaned.")
+                            }
+                            failedDownloads.remove(download.media.fullFileId)
+                            failedDownloads.remove(download.media.thumbnailFileId)
+                            val identities = when (download.kind) {
+                                DownloadKind.FULL -> refreshed.tdlibFileId to refreshed.remoteFileId
+                                DownloadKind.THUMBNAIL ->
+                                    refreshed.thumbnailFileId to refreshed.thumbnailRemoteFileId
+                            }
+                            val fileId = identities.first
+                            val remoteId = identities.second
+                            require(isPersistentRemoteFileIdentity(fileId, remoteId)) {
+                                "TDLib did not provide a downloadable persistent file identity."
+                            }
+                            if (!visibleMediaIds.containsKey(download.media.mediaId) ||
+                                activeDownloadRequests[download.fileId] != requestId
+                            ) {
+                                clearDownloadRequest(download.fileId, requestId)
+                                continue
+                            }
+                            attemptedFileId = fileId
+                            attemptedItemId = refreshed.id
+                            attemptedRemoteId = remoteId
+                            if (fileId != download.fileId) {
+                                val updatedMedia = download.media.copy(
+                                    fullFileId = refreshed.tdlibFileId,
+                                    thumbnailFileId = refreshed.thumbnailFileId,
+                                    fullPath = refreshed.localPath,
+                                    thumbnailPath = refreshed.thumbnailPath,
+                                    fullRemoteFileId = refreshed.remoteFileId,
+                                    thumbnailRemoteFileId = refreshed.thumbnailRemoteFileId,
+                                )
+                                val requeue = synchronized(downloadStateLock) {
+                                    val existingRequest = activeDownloadRequests[fileId]
+                                    if (existingRequest == null) {
+                                        // Native IDs are process-local. Do not leave the old
+                                        // request registered under a stale ID.
+                                        clearDownloadRequest(download.fileId, requestId)
+                                        // No active owner exists, so any queued marker for the
+                                        // refreshed ID is stale and must not suppress requeueing.
+                                        downloadRequested.remove(fileId, true)
+                                        downloadKinds.remove(fileId)
+                                        failedDownloads.remove(fileId, true)
+                                        visibleFileIds[fileId] = true
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                if (!requeue) {
+                                    throw IllegalStateException(
+                                        "The refreshed numeric file ID is already in use.",
+                                    )
+                                }
+                                // Let the next visible snapshot reconcile the complete window.
+                                enqueueDownload(fileId, download.kind, download.priority, updatedMedia)
+                                continue
+                            }
+                            val requestStillCurrent = synchronized(downloadStateLock) {
+                                if (activeDownloadRequests[download.fileId] == requestId) {
+                                    activeDownloadFileIds[requestId] = fileId
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            if (!requestStillCurrent) {
+                                clearDownloadRequest(download.fileId, requestId)
+                                continue
+                            }
+                            val downloaded = downloadFileById(
+                                id = id,
+                                fileId = fileId,
+                                updateGallery = true,
+                                expectedRemoteFileId = remoteId,
+                                expectedItemId = refreshed.id,
+                                priority = download.priority,
+                                expectedRequestId = requestId,
+                            )
+                            if (downloaded == null) {
+                                throw IllegalStateException("TDLib did not complete the requested download.")
+                            }
                             clearDownloadRequest(download.fileId, requestId)
                         } catch (error: CancellationException) {
-                            clearDownloadRequest(download.fileId, requestId)
+                            if (!cacheCleanupMediaIds.containsKey(download.media.mediaId)) {
+                                clearDownloadRequest(download.fileId, requestId)
+                            }
                             if (!currentCoroutineContext().isActive) return@launch
                         } catch (error: Exception) {
-                            val stillCurrent = activeDownloadRequests[download.fileId] == requestId
-                            clearDownloadRequest(download.fileId, requestId)
-                            if (stillCurrent && visibleFileIds.containsKey(download.fileId) &&
-                                clientId == id && !logoutInProgress.get() && !closeRequested.get()
-                            ) {
-                                failedDownloads[download.fileId] = true
-                                when (downloadKinds[download.fileId] ?: download.kind) {
-                                    DownloadKind.THUMBNAIL -> mediaDao.markThumbnailDownloadFailed(
-                                        download.fileId,
-                                        DownloadState.FAILED,
-                                    )
-                                    DownloadKind.FULL -> mediaDao.markDownloadFailed(
-                                        download.fileId,
-                                        DownloadState.FAILED,
-                                    )
+                            val markFailure = synchronized(downloadStateLock) {
+                                val duringCleanup = cacheCleanupMediaIds.containsKey(download.media.mediaId)
+                                val stillCurrent = !duringCleanup && attemptedFileId == download.fileId &&
+                                    activeDownloadRequests[download.fileId] == requestId
+                                if (!duringCleanup) clearDownloadRequest(download.fileId, requestId)
+                                if (stillCurrent && visibleMediaIds.containsKey(download.media.mediaId) &&
+                                    clientId == id && !logoutInProgress.get() && !closeRequested.get()
+                                ) {
+                                    failedDownloads[attemptedFileId] = true
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            if (markFailure) {
+                                val itemId = attemptedItemId
+                                val remoteId = attemptedRemoteId
+                                if (itemId != null && remoteId != null) {
+                                    try {
+                                        // Never mark a different row through a reused numeric file ID.
+                                        when (download.kind) {
+                                            DownloadKind.THUMBNAIL ->
+                                                mediaDao.markThumbnailDownloadFailedForIdentity(
+                                                    itemId, remoteId, attemptedFileId, DownloadState.FAILED,
+                                                )
+                                            DownloadKind.FULL -> mediaDao.markDownloadFailedForIdentity(
+                                                itemId, remoteId, attemptedFileId, DownloadState.FAILED,
+                                            )
+                                        }
+                                    } catch (_: Exception) {
+                                        // The in-memory failure state remains bounded; a later
+                                        // visible-window retry can reconcile the durable row.
+                                    }
                                 }
                             }
                         } catch (error: LinkageError) {
-                            clearDownloadRequest(download.fileId, requestId)
+                            if (!cacheCleanupMediaIds.containsKey(download.media.mediaId)) {
+                                clearDownloadRequest(download.fileId, requestId)
+                            }
                         }
                     }
                 }
             }
+        }
+        val expectedClientId = clientId
+        scope.launch {
+            if (clientId != expectedClientId) return@launch
+            val snapshot = visibleItems.values.toList()
+            if (clientId == expectedClientId && snapshot.isNotEmpty()) setVisibleItems(snapshot)
         }
     }
 
@@ -1547,99 +2865,176 @@ class AndroidTdlibController @Inject constructor(
         }
     }
 
-    private suspend fun applyFile(file: JSONObject, expectedClientId: Int) {
-        if (clientId != expectedClientId || closeRequested.get() || logoutInProgress.get()) return
+    private fun selectIdentityMatch(
+        nativeItems: List<MediaItemEntity>,
+        remoteItems: List<MediaItemEntity>,
+        remoteId: String,
+        fileId: Int,
+        thumbnail: Boolean,
+    ): MediaItemEntity? {
+        fun nativeId(item: MediaItemEntity): Int =
+            if (thumbnail) item.thumbnailFileId else item.tdlibFileId
+
+        fun persistentId(item: MediaItemEntity): String =
+            if (thumbnail) item.thumbnailRemoteFileId else item.remoteFileId
+
+        val nativeMatches = if (fileId > 0) {
+            // Local rows are never update targets, but they still participate in collision
+            // detection: ignoring one could update a different channel row with the reused ID.
+            nativeItems.filter { nativeId(it) == fileId }
+        } else {
+            emptyList()
+        }
+        if (nativeMatches.size > 1) {
+            throw IllegalStateException("The numeric file ID is ambiguous.")
+        }
+        val nativeMatch = nativeMatches.singleOrNull()
+        if (nativeMatch != null && persistentId(nativeMatch) != remoteId) {
+            throw IllegalStateException(
+                "The numeric file ID belongs to a different persistent identity.",
+            )
+        }
+        val remoteMatches = remoteItems.filter { persistentId(it) == remoteId }
+        val matches = (nativeMatches + remoteMatches).distinctBy { it.id }
+        if (matches.size > 1) {
+            throw IllegalStateException("The file identity matches multiple gallery rows.")
+        }
+        val match = matches.singleOrNull() ?: return null
+        require(!match.isLocalCopy && !match.id.startsWith("local:") &&
+            !match.id.startsWith("portable:")
+        ) { "The file identity belongs to a protected local row." }
+        if (!isValidRemoteFileIdentity(nativeId(match), persistentId(match)) ||
+            isLegacyNumericRemoteFileIdentity(nativeId(match), persistentId(match))
+        ) {
+            throw IllegalStateException(
+                "A malformed or legacy numeric row cannot be updated without a verified refresh.",
+            )
+        }
+        return match
+    }
+
+    private suspend fun applyFile(
+        file: JSONObject,
+        expectedClientId: Int,
+        expectedItemId: String? = null,
+        expectedRemoteFileId: String? = null,
+        expectedRequestId: Long? = null,
+    ): Boolean {
+        if (clientId != expectedClientId || closeRequested.get() || logoutInProgress.get()) return false
         val fileId = file.optInt("id", 0)
         val remoteId = file.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
-        val fullItem = if (fileId != 0) {
-            mediaDao.itemByFileId(fileId)
-        } else {
-            null
-        } ?: if (remoteId.isNotEmpty()) {
-            mediaDao.itemByRemoteFileId(remoteId)
-        } else {
-            null
-        }
-        val thumbnailItem = if (fileId != 0) {
-            mediaDao.itemByThumbnailFileId(fileId)
-        } else {
-            null
-        } ?: if (remoteId.isNotEmpty()) {
-            mediaDao.itemByThumbnailRemoteFileId(remoteId)
+        if (expectedRemoteFileId != null &&
+            !isExpectedRemoteFile(remoteId, expectedRemoteFileId)
+        ) return false
+        val expectedItem = if (expectedItemId != null) {
+            mediaDao.itemById(expectedItemId)
         } else {
             null
         }
-        if (fullItem == null && thumbnailItem == null) return
-        val fullNativeMatch = fullItem?.let { fileId != 0 && it.tdlibFileId == fileId } == true
-        val thumbnailNativeMatch = thumbnailItem?.let {
-            fileId != 0 && it.thumbnailFileId == fileId
-        } == true
-        val local = file.optJSONObject("local") ?: return
+        if (expectedItemId != null && expectedItem == null) return false
+        if (expectedItem?.let { cacheCleanupMediaIds.containsKey(it.id) } == true) return false
+        if (expectedRequestId != null && cancelRequestedDownloadRequests.containsKey(expectedRequestId)) {
+            return false
+        }
+        // Every gallery file update must have both a persistent identity and a valid native ID.
+        // A process-local numeric ID alone is not sufficient because TDLib can reuse it after restart.
+        if (!isPersistentRemoteFileIdentity(fileId, remoteId)) return false
+        val requestIsCurrent = expectedRequestId == null || synchronized(downloadStateLock) {
+            activeDownloadRequests[fileId] == expectedRequestId
+        }
+        if (!requestIsCurrent) return false
+
+        if (expectedItem?.let { it.isLocalCopy || it.id.startsWith("local:") || it.id.startsWith("portable:") } == true) {
+            return false
+        }
+        // A numeric ID is process-local and may be reused. Check both lookup forms and both
+        // variants before accepting either one: a conflicting numeric owner or duplicate
+        // persistent match fails closed instead of being ignored in favor of the other lookup.
+        val nativeFullItems = mediaDao.itemsByFileId(fileId)
+        val nativeThumbnailItems = mediaDao.itemsByThumbnailFileId(fileId)
+        val remoteFullItems = mediaDao.itemsByRemoteFileId(remoteId)
+        val remoteThumbnailItems = mediaDao.itemsByThumbnailRemoteFileId(remoteId)
+        fun requireUniqueOwners(items: List<MediaItemEntity>, description: String) {
+            require(items.distinctBy { it.id }.size <= 1) {
+                "The $description identity is ambiguous across gallery rows."
+            }
+        }
+        requireUniqueOwners(nativeFullItems + nativeThumbnailItems, "numeric file")
+        requireUniqueOwners(remoteFullItems + remoteThumbnailItems, "persistent file")
+        val fullMatch = selectIdentityMatch(
+            nativeItems = nativeFullItems,
+            remoteItems = remoteFullItems,
+            remoteId = remoteId,
+            fileId = fileId,
+            thumbnail = false,
+        )
+        val thumbnailMatch = selectIdentityMatch(
+            nativeItems = nativeThumbnailItems,
+            remoteItems = remoteThumbnailItems,
+            remoteId = remoteId,
+            fileId = fileId,
+            thumbnail = true,
+        )
+        validateFileIdentityMatches(
+            fullMatchId = fullMatch?.id,
+            thumbnailMatchId = thumbnailMatch?.id,
+            expectedItemId = expectedItemId,
+        )
+        val fullItem = fullMatch
+        val thumbnailItem = thumbnailMatch
+        if (fullItem == null && thumbnailItem == null) return false
+        if (fullItem != null && fullItem.tdlibFileId != 0 && fullItem.tdlibFileId != fileId ||
+            thumbnailItem != null && thumbnailItem.thumbnailFileId != 0 &&
+            thumbnailItem.thumbnailFileId != fileId
+        ) {
+            throw IllegalStateException("The file identity changed before it could be applied.")
+        }
+        val local = file.optJSONObject("local") ?: return false
         val path = local.optString("path", "").takeIf { it.isNotEmpty() }
         val completed = local.optBoolean("is_downloading_completed", false)
         val active = local.optBoolean("is_downloading_active", false)
-
-        fullItem?.let { item ->
-            when {
+        if (completed && (path == null || !File(path).isFile || File(path).length() <= 0L)) {
+            // A late completion update must not resurrect a path after cache cleanup deleted it.
+            return false
+        }
+        fun downloadUpdate(item: MediaItemEntity, thumbnail: Boolean): MediaDownloadUpdate? {
+            val currentPath = if (thumbnail) item.thumbnailPath else item.localPath
+            return when {
                 completed && path != null -> {
                     val dimensions = readDimensions(path, item.mimeType)
-                    if (fullNativeMatch) {
-                        mediaDao.updateDownload(
-                            fileId, path, DownloadState.DOWNLOADED,
-                            dimensions.first, dimensions.second,
-                        )
-                    } else if (remoteId.isNotEmpty()) {
-                        mediaDao.updateDownloadByRemoteId(
-                            remoteId, path, DownloadState.DOWNLOADED,
-                            dimensions.first, dimensions.second,
-                        )
-                    }
+                    MediaDownloadUpdate(
+                        itemId = item.id,
+                        remoteFileId = remoteId,
+                        fileId = fileId,
+                        path = path,
+                        state = DownloadState.DOWNLOADED,
+                        width = dimensions.first,
+                        height = dimensions.second,
+                    )
                 }
-                active -> {
-                    val currentPath = path ?: item.localPath
-                    if (fullNativeMatch) {
-                        mediaDao.updateDownload(
-                            fileId, currentPath, DownloadState.DOWNLOADING, 0, 0,
-                        )
-                    } else if (remoteId.isNotEmpty()) {
-                        mediaDao.updateDownloadByRemoteId(
-                            remoteId, currentPath, DownloadState.DOWNLOADING, 0, 0,
-                        )
-                    }
-                }
+                active -> MediaDownloadUpdate(
+                    itemId = item.id,
+                    remoteFileId = remoteId,
+                    fileId = fileId,
+                    path = currentPath,
+                    state = DownloadState.DOWNLOADING,
+                )
+                else -> null
             }
         }
-        thumbnailItem?.let { item ->
-            when {
-                completed && path != null -> {
-                    val dimensions = readDimensions(path, item.mimeType)
-                    if (thumbnailNativeMatch) {
-                        mediaDao.updateThumbnailDownload(
-                            fileId, path, DownloadState.DOWNLOADED,
-                            dimensions.first, dimensions.second,
-                        )
-                    } else if (remoteId.isNotEmpty()) {
-                        mediaDao.updateThumbnailDownloadByRemoteId(
-                            remoteId, path, DownloadState.DOWNLOADED,
-                            dimensions.first, dimensions.second,
-                        )
-                    }
-                }
-                active -> {
-                    val currentPath = path ?: item.thumbnailPath
-                    if (thumbnailNativeMatch) {
-                        mediaDao.updateThumbnailDownload(
-                            fileId, currentPath, DownloadState.DOWNLOADING, 0, 0,
-                        )
-                    } else if (remoteId.isNotEmpty()) {
-                        mediaDao.updateThumbnailDownloadByRemoteId(
-                            remoteId, currentPath, DownloadState.DOWNLOADING, 0, 0,
-                        )
-                    }
-                }
-            }
+        val fullUpdate = fullItem?.let { downloadUpdate(it, thumbnail = false) }
+        val thumbnailUpdate = thumbnailItem?.let { downloadUpdate(it, thumbnail = true) }
+        if (clientId != expectedClientId || closeRequested.get() || logoutInProgress.get()) return false
+        if (fullItem?.let { cacheCleanupMediaIds.containsKey(it.id) } == true ||
+            thumbnailItem?.let { cacheCleanupMediaIds.containsKey(it.id) } == true
+        ) return false
+        val applied = if (fullUpdate != null || thumbnailUpdate != null) {
+            mediaDao.applyDownloadForIdentity(fullUpdate, thumbnailUpdate)
+        } else {
+            false
         }
-        if (completed) {
+        if (clientId != expectedClientId) return false
+        if (completed && applied) {
             // Face indexing is independent of the Phase 7 smart index and is a no-op unless
             // the user opted in and installed a verified model.
             if (fullItem != null && path != null) faceIndexingController.schedule()
@@ -1653,21 +3048,27 @@ class AndroidTdlibController @Inject constructor(
                     phase5WorkScheduler.scheduleSmartIndex()
                 }
             }
-            downloadRequested.remove(fileId)
-            failedDownloads.remove(fileId)
-            fullItem?.let { item ->
-                if (item.tdlibFileId != 0) {
-                    downloadRequested.remove(item.tdlibFileId)
-                    failedDownloads.remove(item.tdlibFileId)
-                }
-            }
-            thumbnailItem?.let { item ->
-                if (item.thumbnailFileId != 0) {
-                    downloadRequested.remove(item.thumbnailFileId)
-                    failedDownloads.remove(item.thumbnailFileId)
+            if (expectedRequestId == null) {
+                // Asynchronous file updates may complete an unowned download. Never clear state
+                // belonging to an active request; its worker owns that request's lifecycle.
+                synchronized(downloadStateLock) {
+                    fun clearIfUnowned(id: Int) {
+                        if (activeDownloadRequests[id] == null) {
+                            downloadRequested.remove(id, true)
+                            failedDownloads.remove(id, true)
+                        }
+                    }
+                    clearIfUnowned(fileId)
+                    fullItem?.let { item ->
+                        if (item.tdlibFileId != 0) clearIfUnowned(item.tdlibFileId)
+                    }
+                    thumbnailItem?.let { item ->
+                        if (item.thumbnailFileId != 0) clearIfUnowned(item.thumbnailFileId)
+                    }
                 }
             }
         }
+        return applied
     }
 
     private fun readDimensions(path: String, mimeType: String): Pair<Int, Int> {
@@ -1702,7 +3103,7 @@ class AndroidTdlibController @Inject constructor(
 
     override fun logout() {
         if (!logoutInProgress.compareAndSet(false, true)) return
-        syncJob?.cancel()
+        cancelChannelSync()
         mutableState.value = TdlibState(
             status = TdlibStatus.LOGGING_OUT,
             authorizationState = "authorizationStateLoggingOut",
@@ -1738,7 +3139,7 @@ class AndroidTdlibController @Inject constructor(
 
     override fun close() {
         if (!closeRequested.compareAndSet(false, true)) return
-        syncJob?.cancel()
+        cancelChannelSync()
         resetDownloadWorkers()
         downloadQueue.close()
         val id = clientId
@@ -1780,17 +3181,15 @@ class AndroidTdlibController @Inject constructor(
         val kind: DownloadKind,
         val priority: Int,
         val requestId: Long,
-    )
-
-    private data class HistoryPage(
-        val nextFromMessageId: Long,
-        val messageCount: Int,
+        val media: VisibleMediaDownload,
     )
 
     private class PendingRequest(
+        val clientId: Int,
         val body: String,
         val result: CompletableDeferred<JSONObject>,
         val allowFloodWait: Boolean,
+        val sendRequest: (String) -> Unit,
     ) {
         val retryScheduled = AtomicBoolean(false)
     }
@@ -1815,5 +3214,8 @@ class AndroidTdlibController @Inject constructor(
         const val PHOTO_FILTER = "searchMessagesFilterPhoto"
         const val DOCUMENT_FILTER = "searchMessagesFilterDocument"
         const val MAX_SAVED_HISTORY_PAGES = 100
+        const val MAX_DOWNLOAD_CANCELLATION_ROUNDS = 16
+        const val DOWNLOAD_LOCK_TIMEOUT_MS = 30_000L
+        const val CHANNEL_SYNC_WORK = "channel-full-reconciliation"
     }
 }

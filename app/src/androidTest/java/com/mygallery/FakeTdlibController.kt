@@ -1,5 +1,6 @@
 package com.mygallery
 
+import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.tdlib.ChannelSyncState
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.TdlibState
@@ -22,6 +23,8 @@ class FakeTdlibController(initial: TdlibState) : TdlibController {
     }
 
     override fun close() = Unit
+
+    override suspend fun cancelDownloadForItem(item: MediaItem) = Unit
 
     override suspend fun submitPhoneNumber(phoneNumber: String) {
         submittedPhone = phoneNumber
