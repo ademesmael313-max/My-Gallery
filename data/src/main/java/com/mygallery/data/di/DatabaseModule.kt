@@ -11,6 +11,7 @@ import com.mygallery.data.local.MIGRATION_6_7
 import com.mygallery.data.local.MIGRATION_7_8
 import com.mygallery.data.local.MIGRATION_8_9
 import com.mygallery.data.local.MIGRATION_9_10
+import com.mygallery.data.local.MIGRATION_10_11
 import com.mygallery.data.local.MediaDao
 import com.mygallery.data.local.MediaDatabase
 import com.mygallery.data.local.PeopleDao
@@ -38,6 +39,7 @@ object DatabaseModule {
                 MIGRATION_7_8,
                 MIGRATION_8_9,
                 MIGRATION_9_10,
+                MIGRATION_10_11,
             )
             .build()
 

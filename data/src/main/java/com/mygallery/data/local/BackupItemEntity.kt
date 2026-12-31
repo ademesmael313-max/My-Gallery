@@ -26,7 +26,7 @@ data class BackupItemEntity(
     val progress: Int = 0,
     @ColumnInfo(name = "error_message") val errorMessage: String? = null,
     @ColumnInfo(name = "remote_message_id") val remoteMessageId: Long = 0L,
-    @ColumnInfo(name = "remote_file_id") val remoteFileId: String = "",
+    @ColumnInfo(name = "remote_file_id") val remoteUniqueId: String = "",
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
     @ColumnInfo(name = "verified_at") val verifiedAt: Long = 0L,
@@ -35,6 +35,7 @@ data class BackupItemEntity(
     @ColumnInfo(name = "idempotency_token", defaultValue = "") val idempotencyToken: String = "",
     /** True once TDLib may have accepted the send, including after a process crash. */
     @ColumnInfo(name = "send_attempted", defaultValue = "0") val sendAttempted: Boolean = false,
+    @ColumnInfo(name = "remote_id", defaultValue = "''") val remoteFileId: String = "",
 )
 
 fun BackupItemEntity.toBackupItem(): BackupItem = BackupItem(
@@ -48,6 +49,7 @@ fun BackupItemEntity.toBackupItem(): BackupItem = BackupItem(
     progress = progress,
     errorMessage = errorMessage,
     remoteMessageId = remoteMessageId,
+    remoteUniqueId = remoteUniqueId,
     remoteFileId = remoteFileId,
     idempotencyToken = idempotencyToken,
     createdAt = createdAt,

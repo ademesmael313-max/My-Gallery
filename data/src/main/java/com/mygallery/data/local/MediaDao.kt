@@ -8,16 +8,33 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import com.mygallery.core.domain.DownloadState
-import com.mygallery.core.tdlib.isLegacyNumericRemoteFileIdentity
+import com.mygallery.core.tdlib.isLegacyNumericRemoteUniqueIdentity
+import com.mygallery.core.tdlib.isDownloadableRemoteId
 import com.mygallery.core.tdlib.isPersistentRemoteFileIdentity
+import com.mygallery.core.tdlib.isValidRemoteId
+import com.mygallery.core.tdlib.isValidRemoteUniqueId
 import com.mygallery.core.tdlib.isPersistentTdlibMessageId
-import com.mygallery.core.tdlib.isValidRemoteFileIdentity
 import com.mygallery.core.tdlib.isValidTdlibMessageId
 import com.mygallery.core.tdlib.parseRequestedCursors
 import kotlinx.coroutines.flow.Flow
 
 private fun MediaItemEntity.isProtectedLocalRow(): Boolean =
     isLocalCopy || id.startsWith("local:") || id.startsWith("portable:")
+
+internal fun MediaItemEntity.requireLocalCopyShape() {
+    require(
+        isLocalCopy && (id.startsWith("local:") || id.startsWith("portable:")) &&
+            !isPersistentTdlibMessageId(messageId),
+    ) { "A local copy needs a local ID and a non-channel message identity." }
+}
+
+internal fun MediaItemEntity.requirePortableRestoreShape() {
+    requireLocalCopyShape()
+    require(
+        id.startsWith("portable:") && chatId == 0L && messageId < 0L &&
+            tdlibFileId == 0 && thumbnailFileId == 0,
+    ) { "A portable restore must be a local row without native channel file identities." }
+}
 
 private fun MediaItemEntity.requireChannelRowIdentity(previous: MediaItemEntity?) {
     require(!isProtectedLocalRow()) { "A local or portable row cannot be updated by channel reconciliation." }
@@ -30,14 +47,56 @@ private fun MediaItemEntity.requireChannelRowIdentity(previous: MediaItemEntity?
 }
 
 private fun MediaItemEntity.hasPersistentChannelIdentity(): Boolean {
-    val thumbnailAbsent = thumbnailFileId == 0 && thumbnailRemoteFileId.isEmpty()
-    return isPersistentRemoteFileIdentity(tdlibFileId, remoteFileId) &&
-        (thumbnailAbsent || isPersistentRemoteFileIdentity(thumbnailFileId, thumbnailRemoteFileId))
+    val thumbnailAbsent = thumbnailFileId == 0 && thumbnailRemoteFileId.isEmpty() &&
+        thumbnailRemoteUniqueId.isEmpty()
+    return isPersistentRemoteFileIdentity(tdlibFileId, remoteFileId, remoteUniqueId) &&
+        (thumbnailAbsent || isPersistentRemoteFileIdentity(
+            thumbnailFileId,
+            thumbnailRemoteFileId,
+            thumbnailRemoteUniqueId,
+        ))
 }
 
-private fun MediaItemEntity.hasCompleteChannelIdentity(): Boolean =
-    tdlibFileId > 0 && (thumbnailFileId > 0 || thumbnailFileId == 0 && thumbnailRemoteFileId.isEmpty()) &&
-        hasPersistentChannelIdentity()
+private fun MediaItemEntity.hasCompleteChannelIdentity(): Boolean {
+    val thumbnailAbsent = thumbnailFileId == 0 && thumbnailRemoteFileId.isEmpty() &&
+        thumbnailRemoteUniqueId.isEmpty()
+    return tdlibFileId > 0 && (thumbnailFileId > 0 || thumbnailAbsent) &&
+        hasPersistentChannelIdentity() && isDownloadableRemoteId(remoteFileId) &&
+        (thumbnailAbsent || isDownloadableRemoteId(thumbnailRemoteFileId))
+}
+
+/**
+ * Returns the only remotely verified download identifier for a backup, or null when the evidence
+ * is absent, malformed, or ambiguous. Blank remote IDs are not evidence and can be filled by a
+ * later verified channel refresh.
+ */
+internal fun verifiedBackupRemoteId(
+    backup: BackupItemEntity,
+    candidates: List<MediaItemEntity>,
+): String? {
+    if (!isValidRemoteUniqueId(backup.remoteUniqueId) ||
+        !isPersistentTdlibMessageId(backup.remoteMessageId)
+    ) return null
+    val matching = candidates.filter { candidate ->
+        !candidate.isProtectedLocalRow() && candidate.chatId != 0L &&
+            isPersistentTdlibMessageId(candidate.messageId) &&
+            candidate.remoteUniqueId == backup.remoteUniqueId &&
+            candidate.messageId == backup.remoteMessageId
+    }
+    // Backup rows have no chat ID. If another matching row is still blank, choosing a different
+    // row's remote.id would guess which channel message owns the backup. Require complete evidence
+    // from every match; an unrelated row does not participate in this decision.
+    if (matching.isEmpty() || matching.any { it.remoteFileId.isEmpty() }) return null
+    if (matching.any {
+            !isPersistentRemoteFileIdentity(
+                it.tdlibFileId,
+                it.remoteFileId,
+                it.remoteUniqueId,
+            ) || !isDownloadableRemoteId(it.remoteFileId)
+        }
+    ) return null
+    return matching.map { it.remoteFileId }.distinct().singleOrNull()
+}
 
 @Dao
 interface MediaDao {
@@ -59,16 +118,16 @@ interface MediaDao {
 
     /** Cloud state updates independently of the timeline's date grouping. */
     @Query(
-        "SELECT id, message_id, taken_at, kind, local_path, download_state, remote_file_id, tdlib_file_id, " +
-            "thumbnail_path, thumbnail_remote_file_id, thumbnail_file_id, thumbnail_download_state " +
+        "SELECT id, message_id, taken_at, kind, local_path, download_state, remote_file_id, remote_id, tdlib_file_id, " +
+            "thumbnail_path, thumbnail_remote_file_id, thumbnail_remote_id, thumbnail_file_id, thumbnail_download_state " +
             "FROM media_items WHERE is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) ORDER BY taken_at DESC, message_id DESC",
     )
     fun observeCloudMetadata(): Flow<List<CloudMetadataEntity>>
 
     /** Discovery opts into miniature bytes; the regular timeline stream stays lightweight. */
     @Query(
-        "SELECT id, message_id, taken_at, kind, local_path, download_state, remote_file_id, tdlib_file_id, " +
-            "thumbnail_path, thumbnail_remote_file_id, thumbnail_file_id, thumbnail_download_state, minithumbnail " +
+        "SELECT id, message_id, taken_at, kind, local_path, download_state, remote_file_id, remote_id, tdlib_file_id, " +
+            "thumbnail_path, thumbnail_remote_file_id, thumbnail_remote_id, thumbnail_file_id, thumbnail_download_state, minithumbnail " +
             "FROM media_items WHERE is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) ORDER BY taken_at DESC, message_id DESC",
     )
     fun observeDiscoveryMetadata(): Flow<List<DiscoveryMetadataEntity>>
@@ -95,7 +154,7 @@ interface MediaDao {
     @Query(
         "SELECT * FROM media_items WHERE is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) " +
             "AND (:query = '' OR caption LIKE :pattern OR file_name LIKE :pattern OR " +
-            "local_path LIKE :pattern OR remote_file_id LIKE :pattern OR id LIKE :pattern OR " +
+            "local_path LIKE :pattern OR remote_file_id LIKE :pattern OR remote_id LIKE :pattern OR id LIKE :pattern OR " +
             "CAST(tdlib_file_id AS TEXT) LIKE :pattern OR CAST(message_id AS TEXT) LIKE :pattern OR " +
             "smart_labels LIKE :pattern OR smart_text LIKE :pattern) " +
             "AND (:fromTime = 0 OR taken_at >= :fromTime) " +
@@ -115,7 +174,7 @@ interface MediaDao {
             "AND (:toTime = 0 OR taken_at <= :toTime) " +
             "AND (" +
             "(:filter = 'all' AND (:query = '' OR caption LIKE :pattern OR file_name LIKE :pattern OR " +
-            "local_path LIKE :pattern OR remote_file_id LIKE :pattern OR id LIKE :pattern OR " +
+            "local_path LIKE :pattern OR remote_file_id LIKE :pattern OR remote_id LIKE :pattern OR id LIKE :pattern OR " +
             "CAST(tdlib_file_id AS TEXT) LIKE :pattern OR CAST(message_id AS TEXT) LIKE :pattern OR " +
             "smart_labels LIKE :pattern OR smart_text LIKE :pattern)) OR " +
             "(:filter = 'caption' AND caption != '' AND (:query = '' OR caption LIKE :pattern)) OR " +
@@ -286,16 +345,29 @@ interface MediaDao {
 
     /** Editor copies are new rows; replacement could silently overwrite the source or another copy. */
     @Insert(onConflict = OnConflictStrategy.ABORT)
-    suspend fun insertLocalItem(item: MediaItemEntity)
+    suspend fun insertLocalItemRow(item: MediaItemEntity)
+
+    suspend fun insertLocalItem(item: MediaItemEntity) {
+        item.requireLocalCopyShape()
+        insertLocalItemRow(item)
+    }
 
     /** Import is transactional; an existing identical deterministic restore is idempotent. */
     @Transaction
     suspend fun importPortableItems(items: List<MediaItemEntity>) {
+        require(items.map { it.id }.toSet().size == items.size) {
+            "A portable import contains duplicate row IDs."
+        }
+        require(items.map { it.messageId }.toSet().size == items.size) {
+            "A portable import contains duplicate local message IDs."
+        }
         items.forEach { item ->
+            item.requirePortableRestoreShape()
             val existing = itemById(item.id)
             if (existing == null) {
                 insertLocalItem(item)
             } else {
+                existing.requirePortableRestoreShape()
                 require(existing.isSamePortableRestore(item)) {
                     "A different portable item already uses this ID."
                 }
@@ -321,8 +393,14 @@ interface MediaDao {
         return matches.singleOrNull()
     }
 
-    suspend fun itemByRemoteFileId(remoteId: String): MediaItemEntity? {
-        val matches = itemsByRemoteFileId(remoteId)
+    suspend fun itemByRemoteUniqueId(remoteUniqueId: String): MediaItemEntity? {
+        val matches = itemsByRemoteUniqueId(remoteUniqueId)
+        require(matches.size <= 1) { "The remote unique ID is ambiguous." }
+        return matches.singleOrNull()
+    }
+
+    suspend fun itemByRemoteFileId(remoteFileId: String): MediaItemEntity? {
+        val matches = itemsByRemoteFileId(remoteFileId)
         require(matches.size <= 1) { "The remote file ID is ambiguous." }
         return matches.singleOrNull()
     }
@@ -333,8 +411,14 @@ interface MediaDao {
         return matches.singleOrNull()
     }
 
-    suspend fun itemByThumbnailRemoteFileId(remoteId: String): MediaItemEntity? {
-        val matches = itemsByThumbnailRemoteFileId(remoteId)
+    suspend fun itemByThumbnailRemoteUniqueId(remoteUniqueId: String): MediaItemEntity? {
+        val matches = itemsByThumbnailRemoteUniqueId(remoteUniqueId)
+        require(matches.size <= 1) { "The thumbnail remote unique ID is ambiguous." }
+        return matches.singleOrNull()
+    }
+
+    suspend fun itemByThumbnailRemoteFileId(remoteFileId: String): MediaItemEntity? {
+        val matches = itemsByThumbnailRemoteFileId(remoteFileId)
         require(matches.size <= 1) { "The thumbnail remote file ID is ambiguous." }
         return matches.singleOrNull()
     }
@@ -343,14 +427,20 @@ interface MediaDao {
     @Query("SELECT * FROM media_items WHERE tdlib_file_id = :fileId")
     suspend fun itemsByFileId(fileId: Int): List<MediaItemEntity>
 
-    @Query("SELECT * FROM media_items WHERE remote_file_id = :remoteId")
-    suspend fun itemsByRemoteFileId(remoteId: String): List<MediaItemEntity>
+    @Query("SELECT * FROM media_items WHERE remote_file_id = :remoteUniqueId")
+    suspend fun itemsByRemoteUniqueId(remoteUniqueId: String): List<MediaItemEntity>
+
+    @Query("SELECT * FROM media_items WHERE remote_id = :remoteFileId")
+    suspend fun itemsByRemoteFileId(remoteFileId: String): List<MediaItemEntity>
 
     @Query("SELECT * FROM media_items WHERE thumbnail_file_id = :fileId")
     suspend fun itemsByThumbnailFileId(fileId: Int): List<MediaItemEntity>
 
-    @Query("SELECT * FROM media_items WHERE thumbnail_remote_file_id = :remoteId")
-    suspend fun itemsByThumbnailRemoteFileId(remoteId: String): List<MediaItemEntity>
+    @Query("SELECT * FROM media_items WHERE thumbnail_remote_file_id = :remoteUniqueId")
+    suspend fun itemsByThumbnailRemoteUniqueId(remoteUniqueId: String): List<MediaItemEntity>
+
+    @Query("SELECT * FROM media_items WHERE thumbnail_remote_id = :remoteFileId")
+    suspend fun itemsByThumbnailRemoteFileId(remoteFileId: String): List<MediaItemEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMediaItem(item: MediaItemEntity)
@@ -361,6 +451,12 @@ interface MediaDao {
     /** Update in place when possible; never use REPLACE on a row with related local data. */
     suspend fun upsertMediaItem(item: MediaItemEntity) {
         require(!item.isProtectedLocalRow()) { "Local copies must use insertLocalItem." }
+        require(item.chatId != 0L && isPersistentTdlibMessageId(item.messageId)) {
+            "A channel upsert requires a persistent chat and server message identity."
+        }
+        require(item.hasCompleteChannelIdentity()) {
+            "A channel upsert requires complete persistent gallery identities."
+        }
         val existing = itemById(item.id)
         if (existing != null) {
             require(
@@ -398,25 +494,32 @@ interface MediaDao {
     )
     suspend fun updateEditDate(chatId: Long, messageId: Long, editDate: Long)
 
-    /** Stable row ID plus persistent remote ID prevents a reused numeric ID from updating another row. */
+    /** Stable row ID plus both remote identities prevents a reused native ID updating another row. */
     @Query(
         "UPDATE media_items SET local_path = :path, download_state = :state, " +
+            "remote_file_id = :remoteUniqueId, remote_id = :remoteFileId, " +
             "tdlib_file_id = CASE WHEN :fileId > 0 THEN :fileId ELSE tdlib_file_id END, " +
             "width = CASE WHEN :width > 0 THEN :width ELSE width END, " +
             "height = CASE WHEN :height > 0 THEN :height ELSE height END " +
-            "WHERE id = :itemId AND remote_file_id = :remoteId " +
+            "WHERE id = :itemId AND remote_file_id = :remoteUniqueId " +
+            "AND (remote_id = '' OR remote_id = :remoteFileId) " +
             "AND tdlib_file_id IN (0, :fileId) AND :fileId > 0 " +
+            "AND NOT (tdlib_file_id = 0 AND remote_id = '' " +
+            "AND remote_file_id GLOB '[0-9]*' AND remote_file_id NOT GLOB '*[^0-9]*' " +
+            "AND remote_file_id GLOB '*[1-9]*') " +
             "AND ((chat_id = 0 AND message_id = 0) OR " +
             "(chat_id != 0 AND message_id > 0 AND message_id % 1048576 = 0 " +
             "AND message_id <= 2251799813685248)) " +
             "AND is_local_copy = 0 AND id NOT LIKE 'local:%' AND id NOT LIKE 'portable:%' " +
             "AND NOT EXISTS (SELECT 1 FROM media_items " +
             "WHERE id != :itemId AND (tdlib_file_id = :fileId OR thumbnail_file_id = :fileId OR " +
-            "remote_file_id = :remoteId OR thumbnail_remote_file_id = :remoteId))",
+            "remote_file_id = :remoteUniqueId OR thumbnail_remote_file_id = :remoteUniqueId OR " +
+            "remote_id = :remoteFileId OR thumbnail_remote_id = :remoteFileId))",
     )
     suspend fun updateDownloadForIdentity(
         itemId: String,
-        remoteId: String,
+        remoteUniqueId: String,
+        remoteFileId: String,
         fileId: Int,
         path: String?,
         state: DownloadState,
@@ -438,7 +541,8 @@ interface MediaDao {
 
     @Query(
         "UPDATE media_items SET download_state = :state " +
-            "WHERE id = :itemId AND remote_file_id = :remoteId AND tdlib_file_id = :fileId " +
+            "WHERE id = :itemId AND remote_file_id = :remoteUniqueId " +
+            "AND (remote_id = '' OR remote_id = :remoteFileId) AND tdlib_file_id = :fileId " +
             "AND :fileId > 0 AND ((chat_id = 0 AND message_id = 0) OR " +
             "(chat_id != 0 AND message_id > 0 AND message_id % 1048576 = 0 " +
             "AND message_id <= 2251799813685248)) " +
@@ -446,29 +550,38 @@ interface MediaDao {
     )
     suspend fun markDownloadFailedForIdentity(
         itemId: String,
-        remoteId: String,
+        remoteUniqueId: String,
+        remoteFileId: String,
         fileId: Int,
         state: DownloadState,
     ): Int
 
     @Query(
         "UPDATE media_items SET thumbnail_path = :path, thumbnail_download_state = :state, " +
+            "thumbnail_remote_file_id = :remoteUniqueId, thumbnail_remote_id = :remoteFileId, " +
             "thumbnail_file_id = CASE WHEN :fileId > 0 THEN :fileId ELSE thumbnail_file_id END, " +
             "thumbnail_width = CASE WHEN :width > 0 THEN :width ELSE thumbnail_width END, " +
             "thumbnail_height = CASE WHEN :height > 0 THEN :height ELSE thumbnail_height END " +
-            "WHERE id = :itemId AND thumbnail_remote_file_id = :remoteId " +
+            "WHERE id = :itemId AND thumbnail_remote_file_id = :remoteUniqueId " +
+            "AND (thumbnail_remote_id = '' OR thumbnail_remote_id = :remoteFileId) " +
             "AND thumbnail_file_id IN (0, :fileId) AND :fileId > 0 " +
+            "AND NOT (thumbnail_file_id = 0 AND thumbnail_remote_id = '' " +
+            "AND thumbnail_remote_file_id GLOB '[0-9]*' " +
+            "AND thumbnail_remote_file_id NOT GLOB '*[^0-9]*' " +
+            "AND thumbnail_remote_file_id GLOB '*[1-9]*') " +
             "AND ((chat_id = 0 AND message_id = 0) OR " +
             "(chat_id != 0 AND message_id > 0 AND message_id % 1048576 = 0 " +
             "AND message_id <= 2251799813685248)) " +
             "AND is_local_copy = 0 AND id NOT LIKE 'local:%' AND id NOT LIKE 'portable:%' " +
             "AND NOT EXISTS (SELECT 1 FROM media_items " +
             "WHERE id != :itemId AND (tdlib_file_id = :fileId OR thumbnail_file_id = :fileId OR " +
-            "remote_file_id = :remoteId OR thumbnail_remote_file_id = :remoteId))",
+            "remote_file_id = :remoteUniqueId OR thumbnail_remote_file_id = :remoteUniqueId OR " +
+            "remote_id = :remoteFileId OR thumbnail_remote_id = :remoteFileId))",
     )
     suspend fun updateThumbnailDownloadForIdentity(
         itemId: String,
-        remoteId: String,
+        remoteUniqueId: String,
+        remoteFileId: String,
         fileId: Int,
         path: String?,
         state: DownloadState,
@@ -478,7 +591,8 @@ interface MediaDao {
 
     @Query(
         "UPDATE media_items SET thumbnail_download_state = :state " +
-            "WHERE id = :itemId AND thumbnail_remote_file_id = :remoteId " +
+            "WHERE id = :itemId AND thumbnail_remote_file_id = :remoteUniqueId " +
+            "AND (thumbnail_remote_id = '' OR thumbnail_remote_id = :remoteFileId) " +
             "AND thumbnail_file_id = :fileId AND :fileId > 0 " +
             "AND ((chat_id = 0 AND message_id = 0) OR " +
             "(chat_id != 0 AND message_id > 0 AND message_id % 1048576 = 0 " +
@@ -487,7 +601,8 @@ interface MediaDao {
     )
     suspend fun markThumbnailDownloadFailedForIdentity(
         itemId: String,
-        remoteId: String,
+        remoteUniqueId: String,
+        remoteFileId: String,
         fileId: Int,
         state: DownloadState,
     ): Int
@@ -505,12 +620,13 @@ interface MediaDao {
         require(updates.isNotEmpty()) { "A file update must contain a gallery variant." }
         val first = updates.first()
         require(updates.all {
-            it.itemId == first.itemId && it.remoteFileId == first.remoteFileId &&
-                it.fileId == first.fileId
+            it.itemId == first.itemId && it.remoteUniqueId == first.remoteUniqueId &&
+                it.remoteFileId == first.remoteFileId && it.fileId == first.fileId
         }) { "Full and thumbnail updates must describe the same file identity." }
-        require(updates.all { isPersistentRemoteFileIdentity(it.fileId, it.remoteFileId) }) {
-            "A gallery download update requires a persistent native/remote identity pair."
-        }
+        require(updates.all {
+            isPersistentRemoteFileIdentity(it.fileId, it.remoteFileId, it.remoteUniqueId) &&
+                isDownloadableRemoteId(it.remoteFileId)
+        }) { "A gallery download update requires a complete, downloadable remote identity." }
         val current = itemById(first.itemId) ?: error("The gallery row is missing.")
         require(
             current.chatId == 0L && current.messageId == 0L ||
@@ -518,21 +634,29 @@ interface MediaDao {
         ) { "A partial channel identity cannot be updated by a file response." }
         fullUpdate?.let { update ->
             require(
-                current.remoteFileId == update.remoteFileId &&
+                current.remoteUniqueId == update.remoteUniqueId &&
+                    (current.remoteFileId.isEmpty() || current.remoteFileId == update.remoteFileId) &&
                     (current.tdlibFileId == 0 || current.tdlibFileId == update.fileId) &&
-                    isValidRemoteFileIdentity(current.tdlibFileId, current.remoteFileId) &&
-                    !isLegacyNumericRemoteFileIdentity(current.tdlibFileId, current.remoteFileId),
+                    !(current.remoteFileId.isEmpty() &&
+                        isLegacyNumericRemoteUniqueIdentity(current.tdlibFileId, current.remoteUniqueId)) &&
+                    isValidRemoteUniqueId(current.remoteUniqueId) &&
+                    (current.remoteFileId.isEmpty() || isValidRemoteId(current.remoteFileId)),
             ) { "The cached full-file identity is not resolvable or has changed." }
         }
         thumbnailUpdate?.let { update ->
             require(
-                current.thumbnailRemoteFileId == update.remoteFileId &&
+                current.thumbnailRemoteUniqueId == update.remoteUniqueId &&
+                    (current.thumbnailRemoteFileId.isEmpty() ||
+                        current.thumbnailRemoteFileId == update.remoteFileId) &&
                     (current.thumbnailFileId == 0 || current.thumbnailFileId == update.fileId) &&
-                    isValidRemoteFileIdentity(current.thumbnailFileId, current.thumbnailRemoteFileId) &&
-                    !isLegacyNumericRemoteFileIdentity(
-                        current.thumbnailFileId,
-                        current.thumbnailRemoteFileId,
-                    ),
+                    !(current.thumbnailRemoteFileId.isEmpty() &&
+                        isLegacyNumericRemoteUniqueIdentity(
+                            current.thumbnailFileId,
+                            current.thumbnailRemoteUniqueId,
+                        )) &&
+                    isValidRemoteUniqueId(current.thumbnailRemoteUniqueId) &&
+                    (current.thumbnailRemoteFileId.isEmpty() ||
+                        isValidRemoteId(current.thumbnailRemoteFileId)),
             ) { "The cached thumbnail identity is not resolvable or has changed." }
         }
 
@@ -540,8 +664,14 @@ interface MediaDao {
         fullUpdate?.let { update ->
             check(
                 updateDownloadForIdentity(
-                    update.itemId, update.remoteFileId, update.fileId, update.path,
-                    update.state, update.width, update.height,
+                    itemId = update.itemId,
+                    remoteUniqueId = update.remoteUniqueId,
+                    remoteFileId = update.remoteFileId,
+                    fileId = update.fileId,
+                    path = update.path,
+                    state = update.state,
+                    width = update.width,
+                    height = update.height,
                 ) == 1,
             ) { "The full file identity changed before it could be applied." }
             applied = true
@@ -549,8 +679,14 @@ interface MediaDao {
         thumbnailUpdate?.let { update ->
             check(
                 updateThumbnailDownloadForIdentity(
-                    update.itemId, update.remoteFileId, update.fileId, update.path,
-                    update.state, update.width, update.height,
+                    itemId = update.itemId,
+                    remoteUniqueId = update.remoteUniqueId,
+                    remoteFileId = update.remoteFileId,
+                    fileId = update.fileId,
+                    path = update.path,
+                    state = update.state,
+                    width = update.width,
+                    height = update.height,
                 ) == 1,
             ) { "The thumbnail identity changed before it could be applied." }
             applied = true
@@ -578,6 +714,60 @@ interface MediaDao {
 
     @Query("SELECT * FROM backup_items WHERE state = 'RECONCILE' ORDER BY created_at, id LIMIT :limit")
     suspend fun reconciliationBackups(limit: Int): List<BackupItemEntity>
+
+    @Query(
+        "SELECT * FROM backup_items WHERE remote_id = '' AND remote_file_id != '' " +
+            "AND remote_message_id > 0",
+    )
+    suspend fun backupsAwaitingRemoteIdBackfill(): List<BackupItemEntity>
+
+    @Query(
+        "SELECT * FROM media_items WHERE remote_file_id = :remoteUniqueId " +
+            "AND message_id = :remoteMessageId AND chat_id != 0 " +
+            "AND message_id > 0 AND message_id % 1048576 = 0 AND message_id <= 2251799813685248 " +
+            "AND is_local_copy = 0 AND id NOT LIKE 'local:%' AND id NOT LIKE 'portable:%'",
+    )
+    suspend fun syncedRowsForBackupBackfill(
+        remoteUniqueId: String,
+        remoteMessageId: Long,
+    ): List<MediaItemEntity>
+
+    @Query(
+        "UPDATE backup_items SET remote_id = :remoteFileId WHERE id = :backupId " +
+            "AND remote_id = '' AND remote_file_id = :remoteUniqueId " +
+            "AND remote_message_id = :remoteMessageId",
+    )
+    suspend fun backfillBackupRemoteId(
+        backupId: String,
+        remoteUniqueId: String,
+        remoteMessageId: Long,
+        remoteFileId: String,
+    ): Int
+
+    /**
+     * Fills only a verified remote.id from a synced channel row. The backup stores no chat ID,
+     * so both the stable unique ID and persistent message ID must agree, and all matches must
+     * agree on one distinct nonblank remote.id. Local/portable rows never participate in the
+     * backfill. Validation stays in Kotlin: SQLite's text comparison must not accidentally
+     * accept surrounding whitespace or another malformed opaque identifier.
+     */
+    @Transaction
+    suspend fun backfillBackupRemoteIds(): Int {
+        var updated = 0
+        for (backup in backupsAwaitingRemoteIdBackfill()) {
+            val remoteFileId = verifiedBackupRemoteId(
+                backup,
+                syncedRowsForBackupBackfill(backup.remoteUniqueId, backup.remoteMessageId),
+            ) ?: continue
+            updated += backfillBackupRemoteId(
+                backupId = backup.id,
+                remoteUniqueId = backup.remoteUniqueId,
+                remoteMessageId = backup.remoteMessageId,
+                remoteFileId = remoteFileId,
+            )
+        }
+        return updated
+    }
 
     @Query("UPDATE backup_items SET state = 'RECONCILE', error_message = :message, updated_at = :updatedAt WHERE state = 'UPLOADING'")
     suspend fun markUploadingForReconciliation(message: String, updatedAt: Long)
@@ -740,6 +930,9 @@ interface MediaDao {
         require(seenMessages.all { isPersistentTdlibMessageId(it.messageId) })
         require(seenMessages.size == seenMessages.map { it.messageId }.toSet().size)
         require(items.all { it.hasCompleteChannelIdentity() })
+        require(items.map { it.messageId }.toSet().size == items.size) {
+            "A reconciliation page contains duplicate message IDs."
+        }
         require((nextCursor == 0L) == complete)
         val observedMediaIds = seenMessages.filter { it.isMedia }.map { it.messageId }.toSet()
         require(items.all { it.chatId == chatId && it.messageId in observedMediaIds })
@@ -899,8 +1092,10 @@ interface MediaDao {
         expectedRowMissing: Boolean = false,
         expectedRowItemId: String? = null,
         expectedRowFullFileId: Int? = null,
-        expectedRowFullRemoteFileId: String? = null,
+        expectedRowFullRemoteUniqueId: String? = null,
         expectedRowThumbnailFileId: Int? = null,
+        expectedRowThumbnailRemoteUniqueId: String? = null,
+        expectedRowFullRemoteFileId: String? = null,
         expectedRowThumbnailRemoteFileId: String? = null,
         expectedRowSnapshot: MediaItemEntity? = null,
     ): MediaItemEntity {
@@ -908,8 +1103,8 @@ interface MediaDao {
         require(item.chatId == chatId && item.messageId == messageId) {
             "The refreshed message identity does not match its row."
         }
-        if (!preserveMissingIdentity) require(item.hasCompleteChannelIdentity()) {
-            "A strict refresh requires complete persistent gallery identities."
+        require(item.hasCompleteChannelIdentity()) {
+            "A channel refresh requires complete persistent gallery identities."
         }
         val previous = findMessage(chatId, messageId)
         if (previous?.isProtectedLocalRow() == true) {
@@ -923,8 +1118,10 @@ interface MediaDao {
                 expectedRowMissing = expectedRowMissing,
                 expectedRowItemId = expectedRowItemId,
                 expectedRowFullFileId = expectedRowFullFileId,
-                expectedRowFullRemoteFileId = expectedRowFullRemoteFileId,
+                expectedRowFullRemoteUniqueId = expectedRowFullRemoteUniqueId,
                 expectedRowThumbnailFileId = expectedRowThumbnailFileId,
+                expectedRowThumbnailRemoteUniqueId = expectedRowThumbnailRemoteUniqueId,
+                expectedRowFullRemoteFileId = expectedRowFullRemoteFileId,
                 expectedRowThumbnailRemoteFileId = expectedRowThumbnailRemoteFileId,
                 expectedRowSnapshot = expectedRowSnapshot,
             ),
@@ -972,8 +1169,15 @@ interface MediaDao {
         nextCursor: Long?,
         complete: Boolean,
     ) {
-        require(chatId != 0L)
-        require(nextCursor == null || isValidTdlibMessageId(nextCursor))
+        require(chatId != 0L && filter.isNotBlank())
+        require(nextCursor == null || isPersistentTdlibMessageId(nextCursor))
+        require(items.all {
+            it.chatId == chatId && isPersistentTdlibMessageId(it.messageId) &&
+                it.hasCompleteChannelIdentity()
+        }) { "A batch gallery update requires complete persistent identities." }
+        require(items.map { it.messageId }.toSet().size == items.size) {
+            "A batch gallery update contains duplicate message IDs."
+        }
         markReconciliationDirty(chatId, System.currentTimeMillis())
         val previous = itemsForChat(chatId).associateBy { it.messageId }
         items.mapNotNull {

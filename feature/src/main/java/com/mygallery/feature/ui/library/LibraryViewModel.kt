@@ -356,6 +356,8 @@ class LibraryViewModel @Inject constructor(
                     thumbnailPath = item.thumbnailPath,
                     chatId = item.chatId,
                     messageId = item.messageId,
+                    fullRemoteUniqueId = item.remoteUniqueId,
+                    thumbnailRemoteUniqueId = item.thumbnailRemoteUniqueId,
                     fullRemoteFileId = item.remoteFileId,
                     thumbnailRemoteFileId = item.thumbnailRemoteFileId,
                 )

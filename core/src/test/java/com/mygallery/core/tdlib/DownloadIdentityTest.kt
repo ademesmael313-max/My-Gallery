@@ -20,12 +20,34 @@ class DownloadIdentityTest {
     }
 
     @Test
+    fun `remote id and unique id are verified independently`() {
+        assertTrue(isExpectedRemoteFile("remote-id", "remote-id", "unique-id", "unique-id"))
+        assertFalse(isExpectedRemoteFile("remote-id", "other-remote", "unique-id", "unique-id"))
+        assertFalse(isExpectedRemoteFile("remote-id", "remote-id", "unique-id", "other-unique"))
+        assertTrue(isPersistentRemoteFileIdentity(7, "remote-id", "unique-id"))
+        assertFalse(isPersistentRemoteFileIdentity(7, "remote-id", ""))
+        assertFalse(isPersistentRemoteFileIdentity(7, "", "unique-id"))
+        assertTrue(isValidRemoteId("123"))
+        assertTrue(isValidRemoteUniqueId("123"))
+    }
+
+    @Test
+    fun `URL remote ids remain valid identities but are not download targets`() {
+        assertTrue(isValidRemoteId("https://example.test/photo.jpg"))
+        assertFalse(isDownloadableRemoteId("https://example.test/photo.jpg"))
+        assertFalse(isDownloadableRemoteId("HTTP://example.test/photo.jpg"))
+        assertFalse(isDownloadableRemoteId(""))
+        assertFalse(isDownloadableRemoteId(" remote-id "))
+        assertTrue(isDownloadableRemoteId("remote-id"))
+    }
+
+    @Test
     fun `legacy numeric identity requires the exact old shape`() {
-        assertTrue(isLegacyNumericRemoteFileIdentity(0, "7"))
-        assertTrue(isLegacyNumericRemoteFileIdentity(0, "7".repeat(100)))
-        assertFalse(isLegacyNumericRemoteFileIdentity(7, "7"))
-        assertFalse(isLegacyNumericRemoteFileIdentity(0, "persistent-file-id"))
-        assertFalse(isLegacyNumericRemoteFileIdentity(0, ""))
+        assertTrue(isLegacyNumericRemoteUniqueIdentity(0, "7"))
+        assertTrue(isLegacyNumericRemoteUniqueIdentity(0, "7".repeat(100)))
+        assertFalse(isLegacyNumericRemoteUniqueIdentity(7, "7"))
+        assertFalse(isLegacyNumericRemoteUniqueIdentity(0, "persistent-file-id"))
+        assertFalse(isLegacyNumericRemoteUniqueIdentity(0, ""))
     }
 
     @Test
@@ -61,16 +83,16 @@ class DownloadIdentityTest {
         assertTrue(isValidRemoteUniqueId("0"))
         assertTrue(isValidRemoteUniqueId("-7"))
         assertTrue(isValidRemoteUniqueId("+7"))
-        assertFalse(isLegacyNumericRemoteFileIdentity(0, "+7"))
-        assertFalse(isLegacyNumericRemoteFileIdentity(0, "0"))
-        assertFalse(isLegacyNumericRemoteFileIdentity(0, "-7"))
-        assertFalse(isPersistentRemoteFileIdentity(-1, "persistent-file-id"))
-        assertFalse(isPersistentRemoteFileIdentity(0, "0"))
-        assertFalse(isPersistentRemoteFileIdentity(0, "persistent-file-id"))
-        assertTrue(isValidRemoteFileIdentity(0, "persistent-file-id"))
-        assertFalse(isValidRemoteFileIdentity(0, ""))
-        assertTrue(isPersistentRemoteFileIdentity(7, "7"))
-        assertTrue(isPersistentRemoteFileIdentity(7, "-7"))
-        assertTrue(isPersistentRemoteFileIdentity(7, "0".repeat(100)))
+        assertFalse(isLegacyNumericRemoteUniqueIdentity(0, "+7"))
+        assertFalse(isLegacyNumericRemoteUniqueIdentity(0, "0"))
+        assertFalse(isLegacyNumericRemoteUniqueIdentity(0, "-7"))
+        assertFalse(isPersistentRemoteUniqueIdentity(-1, "persistent-file-id"))
+        assertFalse(isPersistentRemoteUniqueIdentity(0, "0"))
+        assertFalse(isPersistentRemoteUniqueIdentity(0, "persistent-file-id"))
+        assertTrue(isValidRemoteUniqueIdentity(0, "persistent-file-id"))
+        assertFalse(isValidRemoteUniqueIdentity(0, ""))
+        assertTrue(isPersistentRemoteUniqueIdentity(7, "7"))
+        assertTrue(isPersistentRemoteUniqueIdentity(7, "-7"))
+        assertTrue(isPersistentRemoteUniqueIdentity(7, "0".repeat(100)))
     }
 }

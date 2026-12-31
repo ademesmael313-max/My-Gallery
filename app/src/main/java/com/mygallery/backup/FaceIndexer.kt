@@ -293,7 +293,7 @@ class FaceIndexer @Inject constructor(
     }
 
     private fun sourceSignature(item: MediaItemEntity): String =
-        "${item.remoteFileId}|${item.localPath}|${item.editDate}"
+        "${item.remoteUniqueId}|${item.localPath}|${item.editDate}"
 
     private companion object {
         const val MANUAL_MATCH_THRESHOLD = 0.95f

@@ -37,12 +37,13 @@ data class BackupItem(
     val progress: Int,
     val errorMessage: String?,
     val remoteMessageId: Long,
-    val remoteFileId: String,
+    val remoteUniqueId: String,
     val createdAt: Long,
     val updatedAt: Long,
     val verifiedAt: Long,
     val sourceDeletedAt: Long,
     val idempotencyToken: String = "",
+    val remoteFileId: String = "",
 )
 
 /** App-module backup implementation. Feature code only sees device-source strings and state. */

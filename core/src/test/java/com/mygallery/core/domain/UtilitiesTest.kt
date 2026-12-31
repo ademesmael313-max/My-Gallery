@@ -93,16 +93,68 @@ class UtilitiesTest {
             val directory = File(root, "tdlib-files").apply { mkdirs() }
             val cloud = File(directory, "photo").apply { writeBytes(ByteArray(20)) }
             val local = File(root, "edited.jpg").apply { writeBytes(ByteArray(20)) }
-            val candidates = listOf(
-                CacheCleanupCandidate(local.absolutePath, "remote-local"),
-                CacheCleanupCandidate(cloud.absolutePath, "remote-cloud", expectedSize = 20L),
-                CacheCleanupCandidate(cloud.absolutePath, "remote-cloud", expectedSize = 20L),
+            val localCandidate = CacheCleanupCandidate(
+                path = local.absolutePath,
+                remoteFileId = "remote-local",
+                remoteUniqueId = "unique-local",
+                chatId = -100L,
+                messageId = 1_048_576L,
+                tdlibFileId = 8,
             )
+            val cloudCandidate = CacheCleanupCandidate(
+                path = cloud.absolutePath,
+                remoteFileId = "remote-cloud",
+                expectedSize = 20L,
+                remoteUniqueId = "unique-cloud",
+                chatId = -100L,
+                messageId = 1_048_576L,
+                tdlibFileId = 7,
+            )
+            val candidates = listOf(localCandidate, cloudCandidate, cloudCandidate.copy())
             val plan = planCacheCleanup(candidates, 40L, 15L, directory)
 
             assertEquals(listOf(cloud.absolutePath), plan.paths)
             assertEquals(20L, plan.remainingBytes)
-            assertFalse(isVerifiedCloudBackedCacheFile("remote-local", local.absolutePath, directory))
+            assertFalse(isVerifiedCloudBackedCacheFile(localCandidate, local.absolutePath, directory))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `cache cleanup rejects incomplete conflicting and temporary identities`() {
+        val root = Files.createTempDirectory("gallery-cache-identity-test").toFile()
+        try {
+            val directory = File(root, "tdlib-files").apply { mkdirs() }
+            val cloud = File(directory, "photo").apply { writeBytes(ByteArray(20)) }
+            val valid = CacheCleanupCandidate(
+                path = cloud.absolutePath,
+                remoteFileId = "remote-cloud",
+                expectedSize = 20L,
+                remoteUniqueId = "unique-cloud",
+                chatId = -100L,
+                messageId = 1_048_576L,
+                tdlibFileId = 7,
+            )
+            val incomplete = valid.copy(remoteUniqueId = "")
+            val temporary = valid.copy(messageId = 42L)
+            val malformed = valid.copy(remoteFileId = " remote-cloud ")
+            val urlOnly = valid.copy(remoteFileId = "https://example.test/photo.jpg")
+            val conflicting = valid.copy(remoteFileId = "remote-other")
+
+            listOf(incomplete, temporary, malformed, urlOnly).forEach { candidate ->
+                val plan = planCacheCleanup(listOf(candidate), 40L, 15L, directory)
+                assertTrue(plan.paths.isEmpty())
+                assertEquals(40L, plan.remainingBytes)
+            }
+            val conflictingPlan = planCacheCleanup(
+                listOf(valid, conflicting),
+                40L,
+                15L,
+                directory,
+            )
+            assertTrue(conflictingPlan.paths.isEmpty())
+            assertEquals(40L, conflictingPlan.remainingBytes)
         } finally {
             root.deleteRecursively()
         }
@@ -116,6 +168,7 @@ class UtilitiesTest {
         width = 8,
         height = 8,
         localPath = null,
+        remoteUniqueId = "unique-$id",
         remoteFileId = "remote-$id",
         tdlibFileId = 1,
         mimeType = "image/png",

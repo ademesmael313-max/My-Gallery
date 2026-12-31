@@ -54,7 +54,7 @@ class SearchHistoryEntityTest {
     @Test
     fun `changed file identity clears smart results and retry state`() {
         val previous = mediaEntity().copy(
-            remoteFileId = "unique-old",
+            remoteUniqueId = "unique-old",
             tdlibFileId = 7,
             smartLabels = "dog",
             smartText = "receipt",
@@ -66,7 +66,7 @@ class SearchHistoryEntityTest {
         )
         val incoming = previous.copy(
             localPath = null,
-            remoteFileId = "unique-new",
+            remoteUniqueId = "unique-new",
             tdlibFileId = 8,
             downloadState = DownloadState.NOT_DOWNLOADED,
         )
@@ -124,7 +124,7 @@ class SearchHistoryEntityTest {
         width = 100,
         height = 100,
         localPath = "/tmp/photo.jpg",
-        remoteFileId = "unique-7",
+        remoteUniqueId = "unique-7",
         tdlibFileId = 7,
         mimeType = "image/jpeg",
         byteCount = 100L,

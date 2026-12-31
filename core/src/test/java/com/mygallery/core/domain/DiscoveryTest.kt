@@ -13,7 +13,7 @@ class DiscoveryTest {
 
     @Test
     fun `cloud ring distinguishes cloud downloading and offline copies`() {
-        val cloud = photo("cloud").copy(remoteFileId = "remote", tdlibFileId = 7)
+        val cloud = photo("cloud").copy(remoteUniqueId = "remote", tdlibFileId = 7)
         assertEquals(CloudVisualState.CLOUD_ONLY, cloudStateFor(cloud))
         assertEquals(
             CloudVisualState.DOWNLOADING,
@@ -117,7 +117,7 @@ class DiscoveryTest {
         width = 100,
         height = 100,
         localPath = null,
-        remoteFileId = "",
+        remoteUniqueId = "",
         tdlibFileId = 0,
         mimeType = "image/jpeg",
         byteCount = 100,

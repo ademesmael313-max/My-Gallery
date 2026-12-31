@@ -114,7 +114,7 @@ class TimelineTest {
         width = 100,
         height = 100,
         localPath = null,
-        remoteFileId = "remote-$id",
+        remoteUniqueId = "remote-$id",
         tdlibFileId = messageId.toInt(),
         mimeType = "image/jpeg",
         byteCount = 100,

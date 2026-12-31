@@ -20,7 +20,8 @@ fun cloudStateFor(item: MediaItem): CloudVisualState {
     if (item.downloadState == DownloadState.DOWNLOADING ||
         item.thumbnailDownloadState == DownloadState.DOWNLOADING
     ) return CloudVisualState.DOWNLOADING
-    val hasCloudSource = item.remoteFileId.isNotBlank() || item.tdlibFileId > 0 ||
+    val hasCloudSource = item.remoteUniqueId.isNotBlank() || item.remoteFileId.isNotBlank() ||
+        item.tdlibFileId > 0 || item.thumbnailRemoteUniqueId.isNotBlank() ||
         item.thumbnailRemoteFileId.isNotBlank() || item.thumbnailFileId > 0
     return if (hasCloudSource) CloudVisualState.CLOUD_ONLY else CloudVisualState.NONE
 }

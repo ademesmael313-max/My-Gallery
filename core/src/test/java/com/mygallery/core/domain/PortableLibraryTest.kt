@@ -137,7 +137,7 @@ class PortableLibraryTest {
         width = 1,
         height = 1,
         localPath = null,
-        remoteFileId = "remote-$id",
+        remoteUniqueId = "remote-$id",
         tdlibFileId = 1,
         mimeType = "image/png",
         byteCount = bytes.size.toLong(),

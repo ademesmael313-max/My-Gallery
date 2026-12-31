@@ -106,6 +106,10 @@ class PortableLibraryManager @Inject constructor(
                 val expected = portableItems[index]
                 val actual = verified.items[index]
                 expected.item.id == actual.item.id && expected.sha256 == actual.sha256 &&
+                    expected.item.remoteUniqueId == actual.item.remoteUniqueId &&
+                    expected.item.remoteFileId == actual.item.remoteFileId &&
+                    expected.item.thumbnailRemoteUniqueId == actual.item.thumbnailRemoteUniqueId &&
+                    expected.item.thumbnailRemoteFileId == actual.item.thumbnailRemoteFileId &&
                     expected.bytes.contentEquals(actual.bytes)
             }) { "The staged archive bytes changed during verification." }
             onProgress(85)
@@ -170,12 +174,16 @@ class PortableLibraryManager @Inject constructor(
                             File(context.filesDir, "portable-library/media/${portable.archiveId}"),
                             fileName,
                         ).absolutePath,
-                        remoteFileId = "",
+                        // Keep the authenticated identities for a later verified download if the
+                        // restored bytes are missing. They are not native file IDs.
+                        remoteUniqueId = media.item.remoteUniqueId,
+                        remoteFileId = media.item.remoteFileId,
                         tdlibFileId = 0,
                         byteCount = media.bytes.size.toLong(),
                         downloadState = DownloadState.DOWNLOADED,
                         thumbnailPath = null,
-                        thumbnailRemoteFileId = "",
+                        thumbnailRemoteUniqueId = media.item.thumbnailRemoteUniqueId,
+                        thumbnailRemoteFileId = media.item.thumbnailRemoteFileId,
                         thumbnailFileId = 0,
                         thumbnailWidth = 0,
                         thumbnailHeight = 0,
@@ -284,40 +292,61 @@ class PortableLibraryManager @Inject constructor(
         }.toSet()
         val candidates = items.filterNot(::isProtectedItem).sortedBy { it.takenAt }.flatMap { item ->
             buildList {
-                item.localPath?.let { add(CacheCleanupCandidate(it, item.remoteFileId, item.byteCount)) }
+                item.localPath?.let {
+                    add(
+                        CacheCleanupCandidate(
+                            path = it,
+                            remoteFileId = item.remoteFileId,
+                            expectedSize = item.byteCount,
+                            remoteUniqueId = item.remoteUniqueId,
+                            chatId = item.chatId,
+                            messageId = item.messageId,
+                            tdlibFileId = item.tdlibFileId,
+                        ),
+                    )
+                }
                 item.thumbnailPath?.let {
-                    add(CacheCleanupCandidate(it, item.thumbnailRemoteFileId, expectedSize = 0L))
+                    add(
+                        CacheCleanupCandidate(
+                            path = it,
+                            remoteFileId = item.thumbnailRemoteFileId,
+                            expectedSize = 0L,
+                            remoteUniqueId = item.thumbnailRemoteUniqueId,
+                            chatId = item.chatId,
+                            messageId = item.messageId,
+                            tdlibFileId = item.thumbnailFileId,
+                        ),
+                    )
                 }
             }
         }
         val directory = File(context.filesDir, "tdlib-files")
         val plan = planCacheCleanup(candidates, currentBytes, limit, directory)
-        val byPath = candidates.groupBy { it.path }
-        val itemsByPath = items.filterNot(::isProtectedItem).flatMap { item ->
-            listOfNotNull(item.localPath, item.thumbnailPath).map { path -> path to item }
-        }.groupBy({ it.first }, { it.second })
         var deletedFiles = 0
         var deletedBytes = 0L
         for (path in plan.paths) {
             val file = File(path).canonicalFile
             if (path in protectedPaths || file.canonicalPath in protectedCanonicalPaths) continue
-            val eligible = byPath[path].orEmpty().any {
-                com.mygallery.core.domain.isVerifiedCloudBackedCacheFile(
-                    it.remoteFileId, path, directory, it.expectedSize,
-                ) && com.mygallery.core.domain.isVerifiedCloudBackedCacheFile(
-                    it.remoteFileId, file.absolutePath, directory, it.expectedSize,
-                )
+            // A path may be shared by aliases or by more than one row. Require every candidate
+            // for that canonical file to agree and remain eligible; never let one valid row
+            // authorize deletion on behalf of a conflicting or incomplete row.
+            val pathCandidates = candidates.filter { candidate ->
+                runCatching { File(candidate.path).canonicalFile == file }.getOrDefault(false)
             }
-            if (!eligible) continue
-            val pathItems = itemsByPath[path].orEmpty()
-            if (pathItems.isEmpty()) continue
-            fun eligibleNow(): Boolean = byPath[path].orEmpty().any {
-                com.mygallery.core.domain.isVerifiedCloudBackedCacheFile(
-                    it.remoteFileId, path, directory, it.expectedSize,
-                ) && com.mygallery.core.domain.isVerifiedCloudBackedCacheFile(
-                    it.remoteFileId, file.absolutePath, directory, it.expectedSize,
-                )
+            val pathItems = items.filterNot(::isProtectedItem).filter { item ->
+                listOfNotNull(item.localPath, item.thumbnailPath).any { candidatePath ->
+                    runCatching { File(candidatePath).canonicalFile == file }.getOrDefault(false)
+                }
             }
+            fun eligibleNow(): Boolean = pathCandidates.isNotEmpty() && pathCandidates.all {
+                com.mygallery.core.domain.isVerifiedCloudBackedCacheFile(it, path, directory) &&
+                    com.mygallery.core.domain.isVerifiedCloudBackedCacheFile(
+                        it,
+                        file.absolutePath,
+                        directory,
+                    )
+            }
+            if (pathItems.isEmpty() || !eligibleNow()) continue
             // Stop owned native work and hold the controller's cleanup section through deletion
             // and Room clearing. Recheck eligibility after waiting for an in-flight download.
             val deletedSize = tdlibController.withCacheCleanup(pathItems) {
@@ -326,7 +355,12 @@ class PortableLibraryManager @Inject constructor(
                     if (!file.isFile || size <= 0L || !file.delete()) {
                         throw IllegalStateException("A cache file could not be deleted safely.")
                     }
-                    repository.clearCacheFile(path)
+                    pathItems.flatMap { listOfNotNull(it.localPath, it.thumbnailPath) }
+                        .filter { candidatePath ->
+                            runCatching { File(candidatePath).canonicalFile == file }.getOrDefault(false)
+                        }
+                        .distinct()
+                        .forEach { repository.clearCacheFile(it) }
                     size
                 }
             }

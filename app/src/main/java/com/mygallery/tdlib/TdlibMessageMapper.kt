@@ -2,8 +2,9 @@ package com.mygallery.tdlib
 
 import com.mygallery.core.domain.DownloadState
 import com.mygallery.core.domain.MediaKind
+import com.mygallery.core.tdlib.isDownloadableRemoteId
 import com.mygallery.core.tdlib.isPersistentRemoteFileIdentity
-import com.mygallery.core.tdlib.isValidRemoteFileIdentity
+import com.mygallery.core.tdlib.isValidRemoteId
 import com.mygallery.core.tdlib.isValidRemoteUniqueId
 import com.mygallery.data.local.MediaItemEntity
 import org.json.JSONArray
@@ -54,7 +55,8 @@ internal object TdlibMessageMapper {
             width = media.width,
             height = media.height,
             localPath = downloadedPath,
-            remoteFileId = remote.optString("unique_id", ""),
+            remoteUniqueId = remote.optString("unique_id", ""),
+            remoteFileId = remote.optString("id", ""),
             tdlibFileId = file.optInt("id", 0),
             mimeType = media.mimeType,
             byteCount = size,
@@ -73,8 +75,10 @@ internal object TdlibMessageMapper {
             minithumbnailWidth = mini?.optInt("width", 0) ?: 0,
             minithumbnailHeight = mini?.optInt("height", 0) ?: 0,
             thumbnailPath = thumbnailDownloadedPath,
-            thumbnailRemoteFileId = thumbnailFile?.optJSONObject("remote")
+            thumbnailRemoteUniqueId = thumbnailFile?.optJSONObject("remote")
                 ?.optString("unique_id", "").orEmpty(),
+            thumbnailRemoteFileId = thumbnailFile?.optJSONObject("remote")
+                ?.optString("id", "").orEmpty(),
             thumbnailFileId = thumbnailFile?.optInt("id", 0) ?: 0,
             thumbnailWidth = thumbnail?.width ?: 0,
             thumbnailHeight = thumbnail?.height ?: 0,
@@ -113,9 +117,7 @@ internal object TdlibMessageMapper {
         } else {
             full
         }
-        val fullRemoteId = full.file.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
-        val thumbnailRemoteId = thumbnail.file.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
-        if (!isValidRemoteUniqueId(fullRemoteId) || !isValidRemoteUniqueId(thumbnailRemoteId) ||
+        if (!hasValidRemoteIdentity(full.file) || !hasValidRemoteIdentity(thumbnail.file) ||
             full.file.optInt("id", 0) < 0 || thumbnail.file.optInt("id", 0) < 0
         ) {
             return null
@@ -146,12 +148,9 @@ internal object TdlibMessageMapper {
             null
         }
         val documentFile = document.optJSONObject("document") ?: return null
-        val documentRemoteId = documentFile.optJSONObject("remote")?.optString("unique_id", "").orEmpty()
-        val thumbnailRemoteId = thumbnailFile?.optJSONObject("remote")
-            ?.optString("unique_id", "").orEmpty()
-        if (!isValidRemoteUniqueId(documentRemoteId) || documentFile.optInt("id", 0) < 0 ||
+        if (!hasValidRemoteIdentity(documentFile) || documentFile.optInt("id", 0) < 0 ||
             thumbnailFile != null &&
-                (!isValidRemoteUniqueId(thumbnailRemoteId) || thumbnailFile.optInt("id", 0) < 0)
+                (!hasValidRemoteIdentity(thumbnailFile) || thumbnailFile.optInt("id", 0) < 0)
         ) return null
         return Media(
             file = documentFile,
@@ -170,6 +169,24 @@ internal object TdlibMessageMapper {
                 )
             },
         )
+    }
+
+    /**
+     * A parsed file may legitimately have an unknown remote.id or unique_id. Keep those blank
+     * values instead of discarding the message; the sync/download layers decide whether the
+     * resulting identity is complete enough to persist or use. A native ID alone is usable for
+     * resolving the file, while a unique_id alone cannot resolve a missing native ID.
+     */
+    private fun hasValidRemoteIdentity(file: JSONObject?): Boolean {
+        val remote = file?.optJSONObject("remote") ?: return false
+        val nativeFileId = file.optInt("id", 0)
+        val remoteFileId = remote.optString("id", "")
+        val remoteUniqueId = remote.optString("unique_id", "")
+        if (nativeFileId < 0 ||
+            remoteFileId.isNotEmpty() && !isValidRemoteId(remoteFileId) ||
+            remoteUniqueId.isNotEmpty() && !isValidRemoteUniqueId(remoteUniqueId)
+        ) return false
+        return nativeFileId > 0 || remoteFileId.isNotEmpty() || remoteUniqueId.isNotEmpty()
     }
 
     private data class PhotoSize(
@@ -199,31 +216,62 @@ internal object TdlibMessageMapper {
 
 /** A gallery row needs a persistent full identity and, when present, a thumbnail identity. */
 internal fun hasPersistentGalleryIdentity(item: MediaItemEntity): Boolean {
-    fun validRemote(nativeFileId: Int, remoteFileId: String): Boolean =
-        isPersistentRemoteFileIdentity(nativeFileId, remoteFileId)
+    fun validRemote(
+        nativeFileId: Int,
+        remoteFileId: String,
+        remoteUniqueId: String,
+    ): Boolean = isPersistentRemoteFileIdentity(nativeFileId, remoteFileId, remoteUniqueId)
 
-    val fullValid = validRemote(item.tdlibFileId, item.remoteFileId)
-    val thumbnailAbsent = item.thumbnailFileId == 0 && item.thumbnailRemoteFileId.isEmpty()
-    val thumbnailValid = validRemote(item.thumbnailFileId, item.thumbnailRemoteFileId)
+    val fullValid = validRemote(item.tdlibFileId, item.remoteFileId, item.remoteUniqueId)
+    val thumbnailAbsent = item.thumbnailFileId == 0 &&
+        item.thumbnailRemoteFileId.isEmpty() && item.thumbnailRemoteUniqueId.isEmpty()
+    val thumbnailValid = validRemote(
+        item.thumbnailFileId,
+        item.thumbnailRemoteFileId,
+        item.thumbnailRemoteUniqueId,
+    )
     return fullValid && (thumbnailAbsent || thumbnailValid)
 }
 
-/** A fresh response may still need getRemoteFile to resolve a missing native ID. */
+/**
+ * A fresh response may still need getFile/getRemoteFile to resolve missing metadata. A positive
+ * native ID can be queried directly; otherwise a non-URL remote.id is required. A unique_id by
+ * itself is retained for matching but cannot resolve a missing native file ID.
+ */
 internal fun hasResolvableGalleryIdentity(item: MediaItemEntity): Boolean {
-    fun validRemote(nativeFileId: Int, remoteFileId: String): Boolean =
-        isValidRemoteFileIdentity(nativeFileId, remoteFileId)
+    fun validRemote(
+        nativeFileId: Int,
+        remoteFileId: String,
+        remoteUniqueId: String,
+    ): Boolean {
+        if (nativeFileId < 0 ||
+            remoteFileId.isNotEmpty() && !isValidRemoteId(remoteFileId) ||
+            remoteUniqueId.isNotEmpty() && !isValidRemoteUniqueId(remoteUniqueId)
+        ) return false
+        return nativeFileId > 0 || isDownloadableRemoteId(remoteFileId)
+    }
 
-    val fullValid = validRemote(item.tdlibFileId, item.remoteFileId)
-    val thumbnailAbsent = item.thumbnailFileId == 0 && item.thumbnailRemoteFileId.isEmpty()
-    val thumbnailValid = validRemote(item.thumbnailFileId, item.thumbnailRemoteFileId)
+    val fullValid = validRemote(item.tdlibFileId, item.remoteFileId, item.remoteUniqueId)
+    val thumbnailAbsent = item.thumbnailFileId == 0 &&
+        item.thumbnailRemoteFileId.isEmpty() && item.thumbnailRemoteUniqueId.isEmpty()
+    val thumbnailValid = validRemote(
+        item.thumbnailFileId,
+        item.thumbnailRemoteFileId,
+        item.thumbnailRemoteUniqueId,
+    )
     return fullValid && (thumbnailAbsent || thumbnailValid)
 }
 
-/** History/live writes need both persistent and process-local IDs; refresh may resolve the latter. */
+/**
+ * History/live writes need complete persistent and process-local IDs plus a downloadable remote.id.
+ * URL-only evidence remains identifiable but is not written as a complete channel download row.
+ */
 internal fun hasCompleteGalleryIdentity(item: MediaItemEntity): Boolean {
-    val fullComplete = item.tdlibFileId > 0
-    val thumbnailComplete = item.thumbnailFileId > 0 ||
-        (item.thumbnailFileId == 0 && item.thumbnailRemoteFileId.isEmpty())
+    val fullComplete = item.tdlibFileId > 0 && isDownloadableRemoteId(item.remoteFileId)
+    val thumbnailAbsent = item.thumbnailFileId == 0 &&
+        item.thumbnailRemoteFileId.isEmpty() && item.thumbnailRemoteUniqueId.isEmpty()
+    val thumbnailComplete = thumbnailAbsent ||
+        item.thumbnailFileId > 0 && isDownloadableRemoteId(item.thumbnailRemoteFileId)
     return fullComplete && thumbnailComplete && hasPersistentGalleryIdentity(item)
 }
 

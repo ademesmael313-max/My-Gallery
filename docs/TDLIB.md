@@ -75,15 +75,98 @@ with `getMessage`. A filtered `FoundChatMessages` page with a nonzero cursor can
 filtering made the emitted array empty. Batch writes and cursor updates are atomic in Room; an
 interrupted filtered request starts a fresh observation pass when its attempted cursor is ambiguous.
 
-`RemoteFile.unique_id` is a string in the pinned schema. The v1 database migration casts the old
-numeric `remote_file_id` to TEXT and sets `tdlib_file_id=0`; that exact shape is only a compatibility
-marker for preserving an existing cached row, never proof for a new download. A fresh positive-native
-`RemoteFile` pair is authoritative even when its unique ID contains only digits. Missing native IDs
-must be resolved through a verified `getRemoteFile` response before download. Request and download
-ownership generations are checked again before native sends, stale updates, and cache cleanup.
-Archive upload verification also requires a matching persistent server message ID and chat; temporary
-outgoing IDs are not durable archive locations. These guards do not prove the native
+### Dual remote identity
+
+The pinned schema defines two different opaque strings:
+
+```text
+remoteFile id:string unique_id:string is_uploading_active:Bool is_uploading_completed:Bool uploaded_size:int53 = RemoteFile;
+getRemoteFile remote_file_id:string file_type:FileType = File;
+```
+
+`RemoteFile.unique_id` is the stable matching key, including across users. `RemoteFile.id` is the
+opaque `remote.id` accepted by `getRemoteFile`; it is not interchangeable with `unique_id`. The
+native numeric `File.id` remains only a process-local correlation handle and is never a remote
+download identifier. The legacy Room column names are retained for compatibility:
+
+- `remote_file_id` and `thumbnail_remote_file_id` store `unique_id`.
+- New `remote_id` and `thumbnail_remote_id` columns store `remote.id`.
+- Backup rows likewise retain `remote_file_id` for `unique_id` and add `remote_id` for `remote.id`.
+
+Fresh gallery messages must provide valid values for both remote strings. Empty TDLib values are
+unknown rather than permission to guess: incomplete gallery evidence is protected from deletion and
+is not downloadable until a later verified refresh supplies the identity. Sync resolves a missing
+native ID through `getRemoteFile` using a non-URL `remote.id`, and verifies both returned remote
+fields before writing. Downloads refresh the exact channel message, check the expected `unique_id`
+and `remote.id`,
+and reject malformed, ambiguous, or changed identities before issuing `downloadFile`. A changed
+nonblank `remote.id` is never silently accepted for an existing row. Sync, file-resolution, and
+reconciliation writes also require complete identities: if TDLib omits metadata that cannot be
+resolved, the cached row remains unchanged instead of being overwritten with an incomplete snapshot.
+
+`remote.id` may be an HTTP(S) URL. Such a value remains a valid opaque identity for matching and
+archive preservation, but it is not treated as a download target by this app. TDLib requires
+file-generation callbacks for those URLs; this integration does not implement them. Download,
+verified-upload/backfill, and cache-cleanup eligibility therefore require a non-URL `remote.id`.
+Channel persistence and download refreshes also reject URL-only complete identities before writing
+Room, so they cannot overwrite cached state or become a later changed-identity trap. URL-only sync
+evidence is protected rather than persisted as a downloadable channel row; portable archives may
+still preserve it. URL-only identities stay protected from destructive actions.
+
+The v1 database migration casts the old numeric `remote_file_id` to TEXT and sets `tdlib_file_id=0`.
+That exact shape is only a compatibility marker, never proof of a new download. A legacy numeric
+row with no separate `remote.id` is not used as a download target or backfill source; a verified sync
+must establish the real identity first. Genuine all-digit or signed `unique_id` values remain valid
+when TDLib supplies a positive native ID and a separate valid `remote.id`.
+
+Request and download ownership generations are checked again before native sends, stale updates, and
+cache cleanup. Archive upload verification also requires a matching persistent server message ID and
+chat; temporary outgoing IDs are not durable archive locations. These guards do not prove the native
 refresh/`getRemoteFile` interleaving is race-free; that remains a device-test gate.
+
+### Room v11 and verified backfill
+
+`MIGRATION_10_11` adds the two media download-ID columns, their indexes, and the backup `remote_id`
+column. It deliberately does **not** copy `remote_file_id` into `remote_id`: the old value is
+`unique_id`, while `getRemoteFile` requires `remote.id`. Existing unique-ID values and local state
+are preserved; new download IDs start blank until verified sync/backfill.
+
+Backup backfill is transactional and fails closed. It joins candidates on the legacy SQL column
+`remote_file_id`, which stores the stable `unique_id`; the new `remote_id` column stores TDLib's
+remote ID. It requires the exact stable `unique_id` plus a persistent channel message ID, excludes
+local/portable rows. Every matching row must have a nonblank, complete, valid, non-URL download
+identity, and all matches must agree on one distinct `remote.id`; a blank or conflicting match makes
+the evidence ambiguous because a backup has no chat ID. Blank, malformed, incomplete, conflicting,
+or ambiguous evidence does not produce a write. The final update also requires the backup target to
+remain blank with the same
+unique/message identity, so a concurrent verified value is never overwritten.
+
+### Portable archives
+
+Portable manifest **v2** stores full and thumbnail `unique_id` and `remote.id` independently and
+authenticates all four values in the v2 archive ID. Export verifies the staged archive round-trip,
+including both identities and actual bytes; restore preserves the authenticated values on restored
+rows. A remote ID without its stable unique-ID counterpart, malformed values, and changed identities
+are rejected rather than used as download targets.
+
+The reader also accepts **v1** archives. Their old single remote value is restored as `remoteUniqueId`;
+`remoteFileId` and thumbnail remote IDs remain blank. Unique-only portable rows can later resolve only
+through an unambiguous verified synced identity, never by treating the old value as `remote.id`.
+
+### Focused verification status
+
+The current focused JVM runs are **113/0 core** (expanded pure-JVM audit), **38/0 data**, and
+**9/0 mapper** tests. The controller, backup manager, and portable-library manager pass narrow
+`kotlinc` source audits with temporary Android/WorkManager/Hilt stubs. A SQLite harness executed
+the five v10→v11 migration
+statements and verified preservation, blank initial download IDs, backfill rejection cases, concurrent
+write protection, and full/thumbnail legacy-update guards.
+
+These are not Gradle, Android, Room annotation-processing, native TDLib, or device results. The
+following remain release gates: run the module Gradle tests and Android build, validate the generated
+Room v11 schema, install the APK, upgrade a real v10 database, restart TDLib and verify `remote.id`
+resolution/downloads, exercise changed/ambiguous identity rejection, and round-trip v1/v2 archives on
+a device or emulator.
 
 ## Exact native build
 
