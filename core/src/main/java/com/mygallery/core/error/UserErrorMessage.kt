@@ -37,6 +37,7 @@ object UserErrorMessage {
         "Unlock the locked folder before changing its capsule.",
         "Enter a valid cache limit.",
         "The 30-day trash recovery period has elapsed.",
+        "A channel message cannot be deleted for all users.",
         "Person name cannot be empty.",
         "Person does not exist.",
         "Add a valid telegram.api_id to the ignored local.properties file.",
