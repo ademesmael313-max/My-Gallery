@@ -139,5 +139,5 @@ benchmarkCompileClasspath - Compile classpath for '/benchmark'.
 
 A web-based, searchable dependency report is available by adding the --scan option.
 
-BUILD SUCCESSFUL in 7s
+BUILD SUCCESSFUL in 6s
 1 actionable task: 1 executed

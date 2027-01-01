@@ -1,0 +1,161 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.4/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preBenchmarkBuild UP-TO-DATE
+> Task :app:generateBenchmarkBuildConfig UP-TO-DATE
+> Task :app:generateBenchmarkResources UP-TO-DATE
+> Task :app:packageBenchmarkResources UP-TO-DATE
+> Task :core:preBuild UP-TO-DATE
+> Task :core:preReleaseBuild UP-TO-DATE
+> Task :core:processReleaseNavigationResources UP-TO-DATE
+> Task :data:preBuild UP-TO-DATE
+> Task :data:preReleaseBuild UP-TO-DATE
+> Task :data:processReleaseNavigationResources UP-TO-DATE
+> Task :feature:preBuild UP-TO-DATE
+> Task :feature:preReleaseBuild UP-TO-DATE
+> Task :feature:processReleaseNavigationResources UP-TO-DATE
+> Task :app:processBenchmarkNavigationResources UP-TO-DATE
+> Task :app:parseBenchmarkLocalResources UP-TO-DATE
+> Task :app:generateBenchmarkRFile UP-TO-DATE
+> Task :core:generateReleaseResources UP-TO-DATE
+> Task :core:packageReleaseResources UP-TO-DATE
+> Task :core:parseReleaseLocalResources UP-TO-DATE
+> Task :core:generateReleaseRFile UP-TO-DATE
+> Task :core:compileReleaseKotlin UP-TO-DATE
+> Task :core:javaPreCompileRelease UP-TO-DATE
+> Task :core:compileReleaseJavaWithJavac NO-SOURCE
+> Task :core:bundleLibCompileToJarRelease UP-TO-DATE
+> Task :data:generateReleaseResources UP-TO-DATE
+> Task :data:packageReleaseResources UP-TO-DATE
+> Task :data:parseReleaseLocalResources UP-TO-DATE
+> Task :data:generateReleaseRFile UP-TO-DATE
+> Task :core:bundleLibRuntimeToJarRelease UP-TO-DATE
+> Task :data:kspReleaseKotlin UP-TO-DATE
+> Task :data:compileReleaseKotlin UP-TO-DATE
+> Task :data:javaPreCompileRelease UP-TO-DATE
+> Task :data:compileReleaseJavaWithJavac UP-TO-DATE
+> Task :data:transformReleaseClassesWithAsm UP-TO-DATE
+> Task :data:bundleLibCompileToJarRelease UP-TO-DATE
+> Task :feature:generateReleaseResources UP-TO-DATE
+> Task :feature:packageReleaseResources UP-TO-DATE
+> Task :feature:parseReleaseLocalResources UP-TO-DATE
+> Task :feature:generateReleaseRFile UP-TO-DATE
+> Task :data:bundleLibRuntimeToJarRelease UP-TO-DATE
+> Task :feature:kspReleaseKotlin UP-TO-DATE
+> Task :feature:compileReleaseKotlin UP-TO-DATE
+> Task :feature:javaPreCompileRelease UP-TO-DATE
+> Task :feature:compileReleaseJavaWithJavac UP-TO-DATE
+> Task :feature:transformReleaseClassesWithAsm UP-TO-DATE
+> Task :feature:bundleLibCompileToJarRelease UP-TO-DATE
+> Task :app:kspBenchmarkKotlin UP-TO-DATE
+> Task :app:compileBenchmarkKotlin UP-TO-DATE
+> Task :app:javaPreCompileBenchmark UP-TO-DATE
+> Task :app:compileBenchmarkJavaWithJavac UP-TO-DATE
+> Task :feature:bundleLibRuntimeToJarRelease UP-TO-DATE
+> Task :app:hiltCollectClassesBenchmark UP-TO-DATE
+> Task :core:writeReleaseAarMetadata UP-TO-DATE
+> Task :app:hiltAggregateDepsBenchmark UP-TO-DATE
+> Task :app:hiltJavaCompileBenchmark UP-TO-DATE
+> Task :data:writeReleaseAarMetadata UP-TO-DATE
+> Task :feature:writeReleaseAarMetadata UP-TO-DATE
+> Task :app:checkBenchmarkAarMetadata UP-TO-DATE
+> Task :app:mapBenchmarkSourceSetPaths UP-TO-DATE
+> Task :app:compileBenchmarkNavigationResources UP-TO-DATE
+> Task :app:mergeBenchmarkResources UP-TO-DATE
+> Task :app:createBenchmarkCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksBenchmark UP-TO-DATE
+> Task :core:extractDeepLinksRelease UP-TO-DATE
+> Task :core:processReleaseManifest UP-TO-DATE
+> Task :data:extractDeepLinksRelease UP-TO-DATE
+> Task :data:processReleaseManifest UP-TO-DATE
+> Task :feature:extractDeepLinksRelease UP-TO-DATE
+> Task :feature:processReleaseManifest UP-TO-DATE
+> Task :app:processBenchmarkMainManifest UP-TO-DATE
+> Task :app:processBenchmarkManifest UP-TO-DATE
+> Task :app:processBenchmarkManifestForPackage UP-TO-DATE
+> Task :core:mapReleaseSourceSetPaths UP-TO-DATE
+> Task :core:compileReleaseLibraryResources UP-TO-DATE
+> Task :data:mapReleaseSourceSetPaths UP-TO-DATE
+> Task :data:compileReleaseLibraryResources UP-TO-DATE
+> Task :feature:mapReleaseSourceSetPaths UP-TO-DATE
+> Task :feature:compileReleaseLibraryResources UP-TO-DATE
+> Task :app:processBenchmarkResources UP-TO-DATE
+> Task :app:bundleBenchmarkClassesToCompileJar UP-TO-DATE
+> Task :benchmark:preBuild UP-TO-DATE
+> Task :benchmark:preBenchmarkBuild UP-TO-DATE
+> Task :benchmark:generateBenchmarkResources UP-TO-DATE
+> Task :benchmark:packageBenchmarkResources UP-TO-DATE
+> Task :core:compressReleaseJavaRes UP-TO-DATE
+> Task :core:createFullJarRelease UP-TO-DATE
+> Task :data:compressReleaseJavaRes UP-TO-DATE
+> Task :data:createFullJarRelease UP-TO-DATE
+> Task :feature:compressReleaseJavaRes UP-TO-DATE
+> Task :feature:createFullJarRelease UP-TO-DATE
+> Task :app:generateBenchmarkFeatureTransitiveDeps UP-TO-DATE
+> Task :benchmark:processBenchmarkNavigationResources UP-TO-DATE
+> Task :benchmark:parseBenchmarkLocalResources UP-TO-DATE
+> Task :benchmark:generateBenchmarkRFile UP-TO-DATE
+> Task :benchmark:compileBenchmarkKotlin UP-TO-DATE
+> Task :benchmark:javaPreCompileBenchmark UP-TO-DATE
+> Task :benchmark:compileBenchmarkJavaWithJavac NO-SOURCE
+> Task :benchmark:generateBenchmarkAssets UP-TO-DATE
+> Task :benchmark:mergeBenchmarkAssets
+> Task :feature:mergeReleaseGeneratedProguardFiles UP-TO-DATE
+> Task :feature:exportReleaseConsumerProguardFiles UP-TO-DATE
+> Task :data:mergeReleaseGeneratedProguardFiles UP-TO-DATE
+> Task :data:exportReleaseConsumerProguardFiles UP-TO-DATE
+> Task :core:mergeReleaseGeneratedProguardFiles UP-TO-DATE
+> Task :core:exportReleaseConsumerProguardFiles UP-TO-DATE
+> Task :app:checkBenchmarkDuplicateClasses UP-TO-DATE
+> Task :core:prepareReleaseArtProfile UP-TO-DATE
+> Task :data:prepareReleaseArtProfile UP-TO-DATE
+> Task :feature:prepareReleaseArtProfile UP-TO-DATE
+> Task :app:mergeBenchmarkArtProfile UP-TO-DATE
+> Task :app:transformBenchmarkClassesWithAsm UP-TO-DATE
+> Task :app:expandBenchmarkArtProfileWildcards UP-TO-DATE
+> Task :app:extractProguardFiles UP-TO-DATE
+> Task :app:mergeBenchmarkGeneratedProguardFiles UP-TO-DATE
+> Task :app:compressBenchmarkJavaRes UP-TO-DATE
+> Task :app:mergeBenchmarkJavaResource UP-TO-DATE
+> Task :app:mergeBenchmarkStartupProfile UP-TO-DATE
+> Task :app:minifyBenchmarkWithR8 UP-TO-DATE
+> Task :app:produceBenchmarkComposeMapping UP-TO-DATE
+> Task :app:reportBenchmarkComposeMappingErrors
+> Task :app:mergeBenchmarkComposeMapping UP-TO-DATE
+> Task :benchmark:checkBenchmarkDuplicateClasses UP-TO-DATE
+> Task :benchmark:extractProguardFiles UP-TO-DATE
+> Task :benchmark:compressBenchmarkJavaRes UP-TO-DATE
+> Task :benchmark:mergeBenchmarkJavaResource UP-TO-DATE
+> Task :benchmark:mergeBenchmarkManifest UP-TO-DATE
+> Task :benchmark:processBenchmarkManifest UP-TO-DATE
+> Task :benchmark:checkBenchmarkAarMetadata UP-TO-DATE
+> Task :benchmark:mapBenchmarkSourceSetPaths UP-TO-DATE
+> Task :benchmark:compileBenchmarkNavigationResources UP-TO-DATE
+> Task :benchmark:mergeBenchmarkResources UP-TO-DATE
+> Task :benchmark:processBenchmarkResources UP-TO-DATE
+> Task :benchmark:minifyBenchmarkWithR8 UP-TO-DATE
+> Task :app:mergeBenchmarkJniLibFolders
+> Task :core:mergeReleaseJniLibFolders
+> Task :core:mergeReleaseNativeLibs NO-SOURCE
+> Task :core:copyReleaseJniLibsProjectOnly
+> Task :data:mergeReleaseJniLibFolders
+> Task :data:mergeReleaseNativeLibs NO-SOURCE
+> Task :data:copyReleaseJniLibsProjectOnly
+> Task :feature:mergeReleaseJniLibFolders
+> Task :feature:mergeReleaseNativeLibs NO-SOURCE
+> Task :feature:copyReleaseJniLibsProjectOnly
+> Task :benchmark:mergeBenchmarkJniLibFolders
+> Task :benchmark:writeBenchmarkSigningConfigVersions
+> Task :app:mergeBenchmarkNativeLibs
+> Task :benchmark:mergeBenchmarkNativeLibs
+
+> Task :benchmark:stripBenchmarkDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libbenchmarkNative.so, libtracing_perfetto.so. Run with --info option to learn more.
+
+> Task :benchmark:compressBenchmarkAssets
+> Task :benchmark:packageBenchmark
+> Task :benchmark:createBenchmarkApkListingFileRedirect
+> Task :benchmark:assembleBenchmark
+
+BUILD SUCCESSFUL in 11s
+135 actionable tasks: 17 executed, 118 up-to-date

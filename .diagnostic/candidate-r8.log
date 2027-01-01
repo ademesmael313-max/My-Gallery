@@ -31,22 +31,22 @@ Daemon will be stopped at the end of the build
 > Task :app:processBenchmarkNavigationResources
 > Task :core:generateReleaseResources
 > Task :core:packageReleaseResources
+> Task :app:parseBenchmarkLocalResources
+> Task :core:parseReleaseLocalResources
 > Task :data:generateReleaseResources FROM-CACHE
 > Task :core:javaPreCompileRelease
-> Task :core:parseReleaseLocalResources
-> Task :data:packageReleaseResources
-> Task :app:parseBenchmarkLocalResources
-> Task :data:parseReleaseLocalResources FROM-CACHE
-> Task :data:generateReleaseRFile
 > Task :core:generateReleaseRFile
 > Task :app:generateBenchmarkRFile
+> Task :data:packageReleaseResources
+> Task :data:parseReleaseLocalResources FROM-CACHE
+> Task :data:generateReleaseRFile
 > Task :data:javaPreCompileRelease
 > Task :feature:generateReleaseResources
 > Task :feature:packageReleaseResources
 > Task :feature:parseReleaseLocalResources
 > Task :feature:javaPreCompileRelease
-> Task :feature:generateReleaseRFile
 > Task :app:javaPreCompileBenchmark FROM-CACHE
+> Task :feature:generateReleaseRFile
 > Task :core:writeReleaseAarMetadata
 > Task :data:writeReleaseAarMetadata
 > Task :feature:writeReleaseAarMetadata
@@ -58,10 +58,11 @@ Daemon will be stopped at the end of the build
 > Task :core:extractDeepLinksRelease
 > Task :data:extractDeepLinksRelease FROM-CACHE
 > Task :data:processReleaseManifest
-> Task :feature:extractDeepLinksRelease FROM-CACHE
 > Task :core:processReleaseManifest
-> Task :feature:processReleaseManifest
+> Task :feature:extractDeepLinksRelease FROM-CACHE
 > Task :core:mapReleaseSourceSetPaths
+> Task :feature:processReleaseManifest
+> Task :core:compileReleaseLibraryResources
 > Task :app:mergeBenchmarkResources
 
 > Task :app:processBenchmarkMainManifest
@@ -69,18 +70,17 @@ Daemon will be stopped at the end of the build
 	Namespace 'org.tensorflow.lite' is used in multiple modules and/or libraries: org.tensorflow:tensorflow-lite:2.14.0, org.tensorflow:tensorflow-lite-api:2.14.0. Please ensure that all modules and libraries have a unique namespace. For more information, See https://developer.android.com/studio/build/configure-app-module#set-namespace
 
 > Task :app:processBenchmarkManifest
-> Task :app:processBenchmarkManifestForPackage
-> Task :core:compileReleaseLibraryResources
 > Task :data:mapReleaseSourceSetPaths
 > Task :data:compileReleaseLibraryResources FROM-CACHE
 > Task :feature:mapReleaseSourceSetPaths
 > Task :feature:compileReleaseLibraryResources
+> Task :app:processBenchmarkManifestForPackage
 > Task :app:checkBenchmarkDuplicateClasses
 > Task :core:prepareReleaseArtProfile
 > Task :data:prepareReleaseArtProfile
 > Task :feature:prepareReleaseArtProfile
-> Task :app:mergeBenchmarkArtProfile
 > Task :app:extractProguardFiles
+> Task :app:mergeBenchmarkArtProfile
 > Task :app:mergeBenchmarkStartupProfile
 > Task :benchmark:preBuild UP-TO-DATE
 > Task :benchmark:preBenchmarkBuild UP-TO-DATE
@@ -90,9 +90,9 @@ Daemon will be stopped at the end of the build
 > Task :benchmark:extractProguardFiles
 > Task :benchmark:mapBenchmarkSourceSetPaths
 > Task :app:processBenchmarkResources
-> Task :benchmark:mergeBenchmarkResources
 > Task :core:compileReleaseKotlin
 > Task :core:compileReleaseJavaWithJavac NO-SOURCE
+> Task :benchmark:mergeBenchmarkResources
 > Task :core:bundleLibRuntimeToJarRelease
 > Task :core:bundleLibCompileToJarRelease
 > Task :core:compressReleaseJavaRes
@@ -120,8 +120,8 @@ w: file:///home/runner/work/My-Gallery/My-Gallery/data/src/main/java/com/mygalle
 > Task :data:transformReleaseClassesWithAsm
 > Task :data:mergeReleaseGeneratedProguardFiles
 > Task :data:bundleLibCompileToJarRelease
-> Task :data:bundleLibRuntimeToJarRelease
 > Task :data:exportReleaseConsumerProguardFiles
+> Task :data:bundleLibRuntimeToJarRelease
 > Task :data:createFullJarRelease
 > Task :feature:kspReleaseKotlin
 
@@ -156,8 +156,8 @@ w: file:///home/runner/work/My-Gallery/My-Gallery/feature/src/main/java/com/myga
 > Task :benchmark:generateBenchmarkRFile
 > Task :benchmark:mergeBenchmarkManifest
 > Task :benchmark:processBenchmarkManifest
-> Task :benchmark:compileBenchmarkNavigationResources FROM-CACHE
 > Task :benchmark:checkBenchmarkAarMetadata
+> Task :benchmark:compileBenchmarkNavigationResources FROM-CACHE
 > Task :benchmark:processBenchmarkResources
 > Task :app:compileBenchmarkKotlin
 > Task :app:compileBenchmarkJavaWithJavac
@@ -168,8 +168,8 @@ w: file:///home/runner/work/My-Gallery/My-Gallery/feature/src/main/java/com/myga
 > Task :app:hiltJavaCompileBenchmark
 > Task :app:bundleBenchmarkClassesToCompileJar
 > Task :app:transformBenchmarkClassesWithAsm
-> Task :benchmark:compileBenchmarkKotlin
 > Task :app:mergeBenchmarkGeneratedProguardFiles
+> Task :benchmark:compileBenchmarkKotlin
 > Task :benchmark:compileBenchmarkJavaWithJavac NO-SOURCE
 > Task :benchmark:compressBenchmarkJavaRes
 > Task :benchmark:mergeBenchmarkJavaResource
@@ -182,5 +182,5 @@ w: file:///home/runner/work/My-Gallery/My-Gallery/feature/src/main/java/com/myga
 
 [Incubating] Problems report is available at: file:///home/runner/work/My-Gallery/My-Gallery/build/reports/problems/problems-report.html
 
-BUILD SUCCESSFUL in 5m 4s
+BUILD SUCCESSFUL in 4m 29s
 119 actionable tasks: 108 executed, 11 from cache
