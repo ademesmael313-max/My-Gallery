@@ -9,7 +9,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FileOutputStream
 import java.security.KeyStore
-import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -109,10 +108,16 @@ class TelegramApiCredentialStore @Inject constructor(
     }
 
     private fun wrap(plaintext: ByteArray): ByteArray {
-        val iv = ByteArray(IV_BYTES).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        // This key requires randomized encryption. Android rejects a caller-supplied IV in
+        // ENCRYPT_MODE, so let the Keystore-backed cipher generate it and persist cipher.iv.
+        cipher.init(Cipher.ENCRYPT_MODE, wrappingKey())
+        val iv = cipher.iv
+            ?: throw SecurityException("The secure Telegram credential key is unavailable.")
         try {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, wrappingKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+            if (iv.size != IV_BYTES) {
+                throw SecurityException("The secure Telegram credential key is unavailable.")
+            }
             val encrypted = cipher.doFinal(plaintext)
             try {
                 return ByteArray(1 + iv.size + encrypted.size).also { output ->

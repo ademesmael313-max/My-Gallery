@@ -40,9 +40,12 @@ class FaceDataCipher @Inject constructor(
     }
 
     fun encrypt(plaintext: ByteArray): Encrypted {
-        val iv = ByteArray(GCM_IV_BYTES).also { secureRandom.nextBytes(it) }
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        // Randomized Keystore keys reject caller-provided IVs during encryption.
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val iv = cipher.iv
+            ?: throw IllegalStateException("The encryption IV is unavailable.")
+        require(iv.size == GCM_IV_BYTES) { "Invalid encryption IV size." }
         return Encrypted(cipher.doFinal(plaintext), iv)
     }
 
@@ -67,6 +70,5 @@ class FaceDataCipher @Inject constructor(
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val GCM_IV_BYTES = 12
         const val GCM_TAG_BITS = 128
-        val secureRandom = java.security.SecureRandom()
     }
 }
