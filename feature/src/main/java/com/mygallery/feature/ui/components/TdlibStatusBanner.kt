@@ -44,6 +44,7 @@ fun TdlibStatusBanner(
             when (state.status) {
                 TdlibStatus.STARTING -> R.string.tdlib_starting
                 TdlibStatus.WAITING_FOR_PARAMETERS -> R.string.tdlib_waiting_parameters
+                TdlibStatus.WAITING_FOR_API_CREDENTIALS -> R.string.tdlib_waiting_api_credentials
                 TdlibStatus.WAITING_FOR_PHONE_NUMBER -> R.string.tdlib_waiting_phone
                 TdlibStatus.WAITING_FOR_CODE -> R.string.tdlib_waiting_code
                 TdlibStatus.WAITING_FOR_PASSWORD -> R.string.tdlib_waiting_password

@@ -236,19 +236,19 @@ this native build step before on-device TDLib initialization can succeed.
 
 ## Credentials and invite link
 
-Copy `local.properties.example` to the repository-root `local.properties` and supply:
+API ID and API hash are entered on My Gallery’s **Connect Telegram** screen. They are validated,
+encrypted with Android Keystore, and stored in private no-backup storage; no Gradle rebuild or
+source edit is needed. Get them from https://my.telegram.org, but do not paste them into chat,
+test fixtures, logs, or source files.
+
+Only the unrelated channel invite link remains in the ignored repository-root `local.properties`:
 
 ```text
-telegram.api_id=
-telegram.api_hash=
 telegram.invite_link=
 ```
 
-Get API credentials from https://my.telegram.org. The values are read only while configuring
-the Android build and are never committed or hard-coded. After authorization, the invite link is
-used to resolve the configured channel and conditionally join it when required. The
-`local.properties` file is ignored by Git. Do not put credentials in test fixtures, logs, or
-source files.
+After authorization, the invite link is used to resolve the configured channel and conditionally
+join it when required.
 
 ## Runtime behavior and FLOOD_WAIT
 
@@ -256,10 +256,12 @@ source files.
 configuration, loads `tdjsonjava`, creates a client, starts one receive loop, and sends
 `getOption` to request the initial authorization update. When TDLib reports
 `authorizationStateWaitTdlibParameters`, it sends the flattened parameters described above.
-Authorization state and setup errors are exposed through `TdlibState` and shown in the gallery.
+Authorization state and setup errors are exposed through `TdlibState` and shown in the connection,
+login, or gallery UI as appropriate.
 
-A missing API ID/hash or missing/incompatible native library produces an error state instead of
-a crash. The app can still render its themed Room-backed empty/offline states. Phase 1 adds
+A missing API ID/hash opens the in-app connection setup screen instead of a build error. A
+missing/incompatible native library produces an error state instead of a crash. The app can still
+render its themed Room-backed empty/offline states. Phase 1 adds
 phone/code/password authentication, invite resolution, conditional joining, background history
 sync, live message/file updates, downloads, and confirmed logout. These paths still require
 on-device verification.

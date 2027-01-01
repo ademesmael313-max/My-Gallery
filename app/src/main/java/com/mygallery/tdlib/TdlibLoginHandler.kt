@@ -3,6 +3,8 @@ package com.mygallery.tdlib
 import android.content.Context
 import android.os.Build
 import com.mygallery.core.tdlib.ChannelSyncState
+import com.mygallery.core.tdlib.TELEGRAM_CREDENTIALS_REJECTED_MESSAGE
+import com.mygallery.core.tdlib.TELEGRAM_CREDENTIALS_REQUIRED_MESSAGE
 import com.mygallery.core.tdlib.TdlibState
 import com.mygallery.core.tdlib.TdlibStatus
 import kotlinx.coroutines.CancellationException
@@ -32,8 +34,16 @@ internal fun AndroidTdlibController.handleAuthorization(authorization: JSONObjec
     // Parameters must still be sent while a legacy database is being migrated. Every other
     // active authorization state is held until the database is encrypted and re-keyed.
     if (type == "authorizationStateWaitTdlibParameters") {
+        // A credential save deliberately keeps the sign-in destination visible while the new
+        // client is being prepared. Ordinary startup retains the existing gallery-while-starting
+        // behavior.
+        val status = if (mutableState.value.status == TdlibStatus.AUTHENTICATING) {
+            TdlibStatus.AUTHENTICATING
+        } else {
+            TdlibStatus.WAITING_FOR_PARAMETERS
+        }
         mutableState.value = TdlibState(
-            status = TdlibStatus.WAITING_FOR_PARAMETERS,
+            status = status,
             authorizationState = type,
         )
         if (parametersSent.compareAndSet(false, true)) sendParameters(id)
@@ -44,7 +54,12 @@ internal fun AndroidTdlibController.handleAuthorization(authorization: JSONObjec
         type != "authorizationStateClosed"
     ) {
         if (mutableState.value.status != TdlibStatus.ERROR) {
-            mutableState.value = TdlibState(status = TdlibStatus.STARTING)
+            val status = if (mutableState.value.status == TdlibStatus.AUTHENTICATING) {
+                TdlibStatus.AUTHENTICATING
+            } else {
+                TdlibStatus.STARTING
+            }
+            mutableState.value = TdlibState(status = status)
         }
         return
     }
@@ -102,7 +117,12 @@ internal fun AndroidTdlibController.handleAuthorization(authorization: JSONObjec
 }
 
 internal fun AndroidTdlibController.sendParameters(id: Int) {
-    val apiId = config.apiId ?: return
+    val apiId = activeApiId
+    val apiHash = activeApiHash
+    if (apiId == null || apiId <= 0 || apiHash.isBlank()) {
+        showConnectionSetup(TELEGRAM_CREDENTIALS_REQUIRED_MESSAGE)
+        return
+    }
     val key = databaseKey
     if (key.isNullOrEmpty()) {
         failDatabaseEncryption(id)
@@ -127,7 +147,7 @@ internal fun AndroidTdlibController.sendParameters(id: Int) {
         .put("use_message_database", true)
         .put("use_secret_chats", false)
         .put("api_id", apiId)
-        .put("api_hash", config.apiHash)
+        .put("api_hash", apiHash)
         .put("system_language_code", language)
         .put("device_model", deviceModel)
         .put("system_version", Build.VERSION.RELEASE)
@@ -153,6 +173,8 @@ internal fun AndroidTdlibController.sendParameters(id: Int) {
                 useLegacyDatabaseKey = true
                 databaseEncryptionReady.set(false)
                 sendParameters(id)
+            } else if (isTelegramCredentialError(error)) {
+                showConnectionSetup(TELEGRAM_CREDENTIALS_REJECTED_MESSAGE)
             } else {
                 failDatabaseEncryption(id)
             }
@@ -170,6 +192,33 @@ internal suspend fun AndroidTdlibController.refreshAuthorizationState(id: Int) {
     if (clientId != id) return
     val authorization = request(id, JSONObject().put("@type", "getAuthorizationState"))
     if (clientId == id) handleAuthorization(authorization, id)
+}
+
+private fun isTelegramCredentialError(error: TdlibRequestException): Boolean {
+    // setTdlibParameters uses 400 for malformed or rejected API parameters. Some TDLib versions
+    // report an API-specific 401 instead, so recognize those messages without exposing them.
+    if (error.code == 400) return true
+    if (error.code != 401) return false
+    val message = error.tdMessage.lowercase()
+    return listOf("api", "hash", "parameter").any { message.contains(it) }
+}
+
+/** Stops the rejected client and exposes the app-based credential setup instead of a build error. */
+internal fun AndroidTdlibController.showConnectionSetup(message: String) {
+    closeImpl()
+    // closeImpl captured the old ID for its best-effort close request. Invalidate it now so a late
+    // authorization update cannot move the UI out of credential setup.
+    clientId = null
+    channelId = null
+    pendingRequests.values.forEach { it.result.cancel() }
+    pendingRequests.clear()
+    activeApiId = null
+    activeApiHash = ""
+    parametersSent.set(false)
+    mutableState.value = TdlibState(
+        status = TdlibStatus.WAITING_FOR_API_CREDENTIALS,
+        message = message,
+    )
 }
 
 internal fun AndroidTdlibController.failDatabaseEncryption(id: Int) {
@@ -242,6 +291,7 @@ internal fun AndroidTdlibController.clearCacheAfterLogout() {
 }
 
 internal fun AndroidTdlibController.logoutImpl() {
+    startRequested.set(false)
     if (!logoutInProgress.compareAndSet(false, true)) return
     cancelChannelSync()
     mutableState.value = TdlibState(

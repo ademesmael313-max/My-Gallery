@@ -43,6 +43,7 @@ class AndroidTdlibController @Inject constructor(
     @ApplicationContext internal val context: Context,
     internal val config: TdlibConfig,
     internal val databaseKeyStore: TdlibDatabaseKeyStore,
+    internal val credentialStore: TelegramApiCredentialStore,
     internal val mediaDao: MediaDao,
     internal val peopleDao: PeopleDao,
     internal val faceDataCipher: FaceDataCipher,
@@ -50,6 +51,9 @@ class AndroidTdlibController @Inject constructor(
     internal val phase5WorkScheduler: Phase5WorkScheduler,
 ) : TdlibController {
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** Serializes client replacement and app-entered credential changes. */
+    internal val lifecycleMutex = Mutex()
+    internal val startRequested = AtomicBoolean(false)
     internal val reconciliationMutex = Mutex()
     /** Direct item/archive operations hold this across refresh and download, not just native send. */
     internal val directDownloadMutex = Mutex()
@@ -85,6 +89,13 @@ class AndroidTdlibController @Inject constructor(
     @Volatile
     internal var databaseKey: String? = null
 
+    /** Credentials captured for one native client generation, not read again mid-authorization. */
+    @Volatile
+    internal var activeApiId: Int? = null
+
+    @Volatile
+    internal var activeApiHash: String = ""
+
     @Volatile
     internal var useLegacyDatabaseKey = false
 
@@ -95,7 +106,8 @@ class AndroidTdlibController @Inject constructor(
     internal var syncScheduleJob: Job? = null
     internal var downloadWorkersJob: Job? = null
     internal val downloadWorkersStarted = AtomicBoolean(false)
-    internal val downloadQueue = Channel<DownloadRequest>(Channel.UNLIMITED)
+    @Volatile
+    internal var downloadQueue = Channel<DownloadRequest>(Channel.UNLIMITED)
     internal val downloadStateLock = Any()
     internal val downloadRequested = ConcurrentHashMap<Int, Boolean>()
     internal val activeDownloadRequests = ConcurrentHashMap<Int, Long>()
@@ -116,6 +128,8 @@ class AndroidTdlibController @Inject constructor(
 
     // Public contract delegates to the responsibility-specific internal handlers.
     override fun start() = startImpl()
+    override suspend fun saveTelegramApiCredentials(apiId: String, apiHash: String) =
+        saveTelegramApiCredentialsImpl(apiId, apiHash)
     override suspend fun submitPhoneNumber(phoneNumber: String) = submitPhoneNumberImpl(phoneNumber)
     override suspend fun submitAuthenticationCode(code: String) = submitAuthenticationCodeImpl(code)
     override suspend fun submitPassword(password: String) = submitPasswordImpl(password)

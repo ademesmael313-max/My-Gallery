@@ -8,6 +8,7 @@ enum class TdlibStatus {
     IDLE,
     STARTING,
     WAITING_FOR_PARAMETERS,
+    WAITING_FOR_API_CREDENTIALS,
     WAITING_FOR_PHONE_NUMBER,
     WAITING_FOR_CODE,
     WAITING_FOR_PASSWORD,
@@ -78,6 +79,14 @@ interface TdlibController {
 
     /** Idempotent; safe to call from Application.onCreate and after a completed logout. */
     fun start()
+
+    /**
+     * Saves app-entered Telegram API credentials and restarts TDLib with them.
+     * Lightweight test doubles can retain the default unsupported implementation.
+     */
+    suspend fun saveTelegramApiCredentials(apiId: String, apiHash: String) {
+        throw UnsupportedOperationException("Telegram connection setup is not available.")
+    }
 
     suspend fun submitPhoneNumber(phoneNumber: String)
 

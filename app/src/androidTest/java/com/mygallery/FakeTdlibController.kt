@@ -15,8 +15,16 @@ class FakeTdlibController(initial: TdlibState) : TdlibController {
     override val syncState: StateFlow<ChannelSyncState> = mutableSyncState
     var submittedPhone: String? = null
     var submittedCode: String? = null
+    var savedApiId: String? = null
+    var savedApiHash: String? = null
 
     override fun start() = Unit
+
+    override suspend fun saveTelegramApiCredentials(apiId: String, apiHash: String) {
+        savedApiId = apiId
+        savedApiHash = apiHash
+        mutableState.value = TdlibState(status = TdlibStatus.WAITING_FOR_PHONE_NUMBER)
+    }
     override fun syncChannel() = Unit
     override fun logout() {
         mutableState.value = TdlibState(status = TdlibStatus.CLOSED)

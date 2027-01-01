@@ -1,6 +1,7 @@
 package com.mygallery.core.error
 
 import com.mygallery.core.tdlib.DOCUMENT_POSTING_PERMISSION_MESSAGE
+import com.mygallery.core.tdlib.INVALID_TELEGRAM_API_ID_MESSAGE
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -28,6 +29,17 @@ class UserErrorMessageTest {
             UserErrorMessage.from(
                 SecurityException("A channel message cannot be deleted for all users."),
                 "Channel deletion failed. The local record was kept.",
+            ),
+        )
+    }
+
+    @Test
+    fun telegramCredentialValidationCanBeShownWithoutExposingInput() {
+        assertEquals(
+            INVALID_TELEGRAM_API_ID_MESSAGE,
+            UserErrorMessage.from(
+                IllegalArgumentException(INVALID_TELEGRAM_API_ID_MESSAGE),
+                "Cloud request failed.",
             ),
         )
     }
