@@ -67,6 +67,14 @@ jobs:
             --stacktrace --no-daemon --no-configuration-cache \
             2>&1 | tee candidate-r8.log
 
+      - name: Assemble benchmark APK
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew :benchmark:assembleBenchmark \
+            --no-daemon --no-configuration-cache \
+            2>&1 | tee candidate-assemble.log
+
       - name: Capture candidate dependency reports
         if: always()
         continue-on-error: true
@@ -83,7 +91,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .diagnostic
-          for file in sdk-setup.log candidate-r8.log candidate-runtime-dependencies.txt candidate-compile-dependencies.txt; do
+          for file in sdk-setup.log candidate-r8.log candidate-assemble.log candidate-runtime-dependencies.txt candidate-compile-dependencies.txt; do
             if [[ -f "$file" ]]; then
               cp "$file" ".diagnostic/$file"
             fi
@@ -111,6 +119,7 @@ jobs:
           name: benchmark-r8-candidate-${{ github.run_id }}
           path: |
             candidate-r8.log
+            candidate-assemble.log
             candidate-*-dependencies.txt
             **/missing_rules.txt
             benchmark/build/outputs/mapping/**
