@@ -14,7 +14,7 @@ import java.security.KeyStore
 @RunWith(AndroidJUnit4::class)
 class TelegramApiCredentialStoreTest {
     @Test
-    fun `replacing saved credentials remains readable`() {
+    fun replacingSavedCredentialsRemainsReadable() {
         val appContext = ApplicationProvider.getApplicationContext<Context>()
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val alias = "com.mygallery.telegram.api-credentials-wrapper.v1"
