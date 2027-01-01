@@ -4,10 +4,15 @@ on:
   push:
     branches:
       - arena/a229e4a5-my-gallery
+    paths:
+      - .github/workflows/r8-diagnostic.yml
+      - app/build.gradle.kts
+      - gradle/libs.versions.toml
+      - benchmark/build.gradle.kts
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   r8-diagnostic:
@@ -29,7 +34,9 @@ jobs:
       - name: Prepare Android SDK
         shell: bash
         run: |
+          exec > >(tee sdk-setup.log) 2>&1
           set -euo pipefail
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
           mkdir -p "$ANDROID_HOME"
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           if [[ ! -x "$SDKMANAGER" ]]; then
@@ -122,6 +129,33 @@ jobs:
             --no-daemon --no-configuration-cache > benchmark-runtime-dependencies.txt 2>&1 || true
           ./gradlew :benchmark:dependencies --configuration benchmarkCompileClasspath \
             --no-daemon --no-configuration-cache > benchmark-compile-dependencies.txt 2>&1 || true
+
+      - name: Persist diagnostic logs for Git retrieval
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .diagnostic
+          for file in sdk-setup.log baseline-r8.log provisional-r8.log benchmark-runtime-dependencies.txt benchmark-compile-dependencies.txt; do
+            if [[ -f "$file" ]]; then
+              cp "$file" ".diagnostic/$file"
+            fi
+          done
+          while IFS= read -r -d '' file; do
+            cp --parents "$file" .diagnostic/
+          done < <(find . -path './.git' -prune -o -name missing_rules.txt -print0)
+          if [[ -d benchmark/build/outputs ]]; then
+            while IFS= read -r -d '' file; do
+              cp --parents "$file" .diagnostic/
+            done < <(find benchmark/build/outputs -type f \( -name '*.txt' -o -name '*.json' -o -path '*/mapping/*' \) -print0)
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .diagnostic
+          if ! git diff --cached --quiet; then
+            git commit -m "Collect temporary benchmark R8 diagnostics"
+            git push origin HEAD:arena/a229e4a5-my-gallery
+          fi
 
       - name: Upload diagnostic logs and R8 output
         if: always()
