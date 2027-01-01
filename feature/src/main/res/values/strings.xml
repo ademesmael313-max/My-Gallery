@@ -33,6 +33,7 @@
     <string name="error_gallery_title">Couldn’t load your gallery</string>
     <string name="error_gallery_message">Something went wrong while reading the local index.</string>
     <string name="error_with_cached_message">Couldn’t refresh. Your saved photos are still available.</string>
+    <string name="refresh_gallery">Refresh gallery</string>
     <string name="retry">Retry</string>
     <string name="cancel">Cancel</string>
     <string name="offline_title">You’re offline</string>

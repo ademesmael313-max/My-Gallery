@@ -138,6 +138,10 @@ fun GalleryScreen(
                     },
                     onExitMonth = onExitMonth,
                     onDiscover = onDiscover,
+                    onRefresh = {
+                        pagingItems.refresh()
+                        viewModel.syncChannel()
+                    },
                     onLogout = { showLogoutConfirmation.value = true },
                 )
             },
@@ -323,6 +327,7 @@ private fun GalleryTopBar(
     subtitle: String,
     onExitMonth: (() -> Unit)?,
     onDiscover: (() -> Unit)?,
+    onRefresh: () -> Unit,
     onLogout: () -> Unit,
 ) {
     Surface(
@@ -360,6 +365,12 @@ private fun GalleryTopBar(
                         contentDescription = stringResource(R.string.discover_title),
                     )
                 }
+            }
+            IconButton(onClick = onRefresh) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = stringResource(R.string.refresh_gallery),
+                )
             }
             IconButton(onClick = onLogout) {
                 Icon(
