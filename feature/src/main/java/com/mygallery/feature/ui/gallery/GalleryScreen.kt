@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Photo
@@ -44,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -98,6 +100,9 @@ fun GalleryScreen(
         pagingItems.loadState.prepend is LoadState.Error ||
         pagingItems.loadState.append is LoadState.Error
     val showLogoutConfirmation = rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    var showReportDialog by rememberSaveable { mutableStateOf(false) }
+    var reportError by remember { mutableStateOf<String?>(null) }
     var viewerVisible by rememberSaveable { mutableStateOf(false) }
     var viewerMediaId by rememberSaveable { mutableStateOf<String?>(null) }
     var viewerInitialItem by remember { mutableStateOf<MediaItem?>(null) }
@@ -141,6 +146,10 @@ fun GalleryScreen(
                     onRefresh = {
                         pagingItems.refresh()
                         viewModel.syncChannel()
+                    },
+                    onReport = {
+                        reportError = null
+                        showReportDialog = true
                     },
                     onLogout = { showLogoutConfirmation.value = true },
                 )
@@ -200,6 +209,11 @@ fun GalleryScreen(
                                     if (uiState.isOnline) R.string.empty_gallery_message
                                     else R.string.empty_offline_message,
                                 ),
+                                actionLabel = stringResource(R.string.report_problem_action),
+                                onAction = {
+                                    reportError = null
+                                    showReportDialog = true
+                                },
                             )
                         }
                         else -> {
@@ -269,6 +283,33 @@ fun GalleryScreen(
             }
         }
 
+        if (showReportDialog) {
+            GalleryReportDialog(
+                errorMessage = reportError,
+                onDismiss = {
+                    showReportDialog = false
+                    reportError = null
+                },
+                onShare = { description ->
+                    reportError = null
+                    try {
+                        shareGalleryProblemReport(
+                            context = context,
+                            description = description,
+                            diagnostics = galleryProblemDiagnostics(
+                                context = context,
+                                state = uiState,
+                                itemCount = pagingItems.itemCount,
+                            ),
+                        )
+                        showReportDialog = false
+                    } catch (_: Exception) {
+                        reportError = context.getString(R.string.report_share_error)
+                    }
+                },
+            )
+        }
+
         if (showLogoutConfirmation.value) {
             AlertDialog(
                 onDismissRequest = { showLogoutConfirmation.value = false },
@@ -328,6 +369,7 @@ private fun GalleryTopBar(
     onExitMonth: (() -> Unit)?,
     onDiscover: (() -> Unit)?,
     onRefresh: () -> Unit,
+    onReport: () -> Unit,
     onLogout: () -> Unit,
 ) {
     Surface(
@@ -370,6 +412,12 @@ private fun GalleryTopBar(
                 Icon(
                     imageVector = Icons.Default.Refresh,
                     contentDescription = stringResource(R.string.refresh_gallery),
+                )
+            }
+            IconButton(onClick = onReport) {
+                Icon(
+                    imageVector = Icons.Default.BugReport,
+                    contentDescription = stringResource(R.string.report_problem_action),
                 )
             }
             IconButton(onClick = onLogout) {
