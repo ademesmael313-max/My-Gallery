@@ -60,16 +60,12 @@ jobs:
 
       - name: Run benchmark R8 with candidate classpath fix
         id: candidate
-        continue-on-error: true
         shell: bash
         run: |
           set -o pipefail
           ./gradlew :benchmark:minifyBenchmarkWithR8 \
             --stacktrace --no-daemon --no-configuration-cache \
             2>&1 | tee candidate-r8.log
-          status="${PIPESTATUS[0]}"
-          printf '%s\n' "$status" > candidate-r8.exit-code
-          exit "$status"
 
       - name: Capture candidate dependency reports
         if: always()
@@ -87,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .diagnostic
-          for file in sdk-setup.log candidate-r8.log candidate-r8.exit-code candidate-runtime-dependencies.txt candidate-compile-dependencies.txt; do
+          for file in sdk-setup.log candidate-r8.log candidate-runtime-dependencies.txt candidate-compile-dependencies.txt; do
             if [[ -f "$file" ]]; then
               cp "$file" ".diagnostic/$file"
             fi
@@ -115,7 +111,6 @@ jobs:
           name: benchmark-r8-candidate-${{ github.run_id }}
           path: |
             candidate-r8.log
-            candidate-r8.exit-code
             candidate-*-dependencies.txt
             **/missing_rules.txt
             benchmark/build/outputs/mapping/**
