@@ -19,7 +19,10 @@ android {
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             matchingFallbacks += listOf("release")
         }
     }
@@ -45,4 +48,11 @@ dependencies {
     implementation(libs.androidx.test.core)
     implementation(libs.androidx.test.espresso.core)
     implementation(libs.androidx.test.uiautomator)
+
+    // Macrobenchmark declares these as runtime-only transitives, but the test APK's R8
+    // shrinker also needs their classes on the benchmark compile classpath.
+    implementation(libs.androidx.arch.core.runtime)
+    implementation(libs.androidx.profileinstaller)
+    implementation(libs.androidx.concurrent.futures)
+    implementation(libs.androidx.concurrent.futures.ktx)
 }

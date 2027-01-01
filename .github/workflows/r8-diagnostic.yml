@@ -1,4 +1,4 @@
-name: Temporary benchmark R8 diagnostic
+name: Temporary benchmark R8 candidate diagnostic
 
 on:
   push:
@@ -9,6 +9,7 @@ on:
       - app/build.gradle.kts
       - gradle/libs.versions.toml
       - benchmark/build.gradle.kts
+      - benchmark/proguard-rules.pro
   workflow_dispatch:
 
 permissions:
@@ -57,79 +58,28 @@ jobs:
             build-tools\;36.0.0 build-tools\;37.0.0
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
 
-      - name: Run unchanged benchmark R8
-        id: baseline
+      - name: Run benchmark R8 with candidate classpath fix
+        id: candidate
         continue-on-error: true
         shell: bash
         run: |
           set -o pipefail
           ./gradlew :benchmark:minifyBenchmarkWithR8 \
             --stacktrace --no-daemon --no-configuration-cache \
-            2>&1 | tee baseline-r8.log
-          exit "${PIPESTATUS[0]}"
+            2>&1 | tee candidate-r8.log
+          status="${PIPESTATUS[0]}"
+          printf '%s\n' "$status" > candidate-r8.exit-code
+          exit "$status"
 
-      - name: Apply provisional Futures alignment for comparison
-        shell: bash
-        run: |
-          git apply <<'PATCH'
-          diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-          index 7b86321..50279cb 100644
-          --- a/app/build.gradle.kts
-          +++ b/app/build.gradle.kts
-          @@ -176,6 +176,10 @@ dependencies {
-               implementation(libs.androidx.work.runtime.ktx)
-               implementation(libs.androidx.hilt.work)
-               implementation(libs.androidx.profileinstaller)
-          +    // AndroidX Test 1.7.0 requires the adapter introduced in Futures 1.2.0. Align both app and
-          +    // instrumentation classpaths with AGP consistent resolution instead of hiding the R8 error.
-          +    implementation(libs.androidx.concurrent.futures)
-          +    implementation(libs.androidx.concurrent.futures.ktx)
-               baselineProfile(project(":baselineprofile"))
-               implementation(libs.mlkit.image.labeling)
-               implementation(libs.mlkit.text.recognition)
-          diff --git a/gradle/libs.versions.toml b/gradle/libs.versions.toml
-          index 9b6806f..176132b 100644
-          --- a/gradle/libs.versions.toml
-          +++ b/gradle/libs.versions.toml
-          @@ -34,6 +34,7 @@ androidxTestEspresso = "3.6.1"
-           androidxTestUiautomator = "2.3.0"
-           leakcanary = "2.14"
-           profileinstaller = "1.4.1"
-          +concurrentFutures = "1.2.0"
- 
-           [libraries]
-           androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "core" }
-          @@ -89,6 +90,8 @@ androidx-compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manif
-           androidx-compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest" }
-           leakcanary-android = { module = "com.squareup.leakcanary:leakcanary-android", version.ref = "leakcanary" }
-           androidx-profileinstaller = { module = "androidx.profileinstaller:profileinstaller", version.ref = "profileinstaller" }
-          +androidx-concurrent-futures = { module = "androidx.concurrent:concurrent-futures", version.ref = "concurrentFutures" }
-          +androidx-concurrent-futures-ktx = { module = "androidx.concurrent:concurrent-futures-ktx", version.ref = "concurrentFutures" }
- 
-           [plugins]
-           android-application = { id = "com.android.application", version.ref = "agp" }
-          PATCH
-
-      - name: Run provisional benchmark R8
-        id: provisional
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -o pipefail
-          ./gradlew :benchmark:minifyBenchmarkWithR8 \
-            --stacktrace --no-daemon --no-configuration-cache \
-            2>&1 | tee provisional-r8.log
-          exit "${PIPESTATUS[0]}"
-
-      - name: Capture benchmark dependency reports
+      - name: Capture candidate dependency reports
         if: always()
         continue-on-error: true
         shell: bash
         run: |
           ./gradlew :benchmark:dependencies --configuration benchmarkRuntimeClasspath \
-            --no-daemon --no-configuration-cache > benchmark-runtime-dependencies.txt 2>&1 || true
+            --no-daemon --no-configuration-cache > candidate-runtime-dependencies.txt 2>&1 || true
           ./gradlew :benchmark:dependencies --configuration benchmarkCompileClasspath \
-            --no-daemon --no-configuration-cache > benchmark-compile-dependencies.txt 2>&1 || true
+            --no-daemon --no-configuration-cache > candidate-compile-dependencies.txt 2>&1 || true
 
       - name: Persist diagnostic logs for Git retrieval
         if: always()
@@ -137,14 +87,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .diagnostic
-          for file in sdk-setup.log baseline-r8.log provisional-r8.log benchmark-runtime-dependencies.txt benchmark-compile-dependencies.txt; do
+          for file in sdk-setup.log candidate-r8.log candidate-r8.exit-code candidate-runtime-dependencies.txt candidate-compile-dependencies.txt; do
             if [[ -f "$file" ]]; then
               cp "$file" ".diagnostic/$file"
             fi
           done
-          while IFS= read -r -d '' file; do
-            cp --parents "$file" .diagnostic/
-          done < <(find . -path './.git' -prune -o -name missing_rules.txt -print0)
+          if [[ -f benchmark/build/outputs/mapping/benchmark/missing_rules.txt ]]; then
+            cp benchmark/build/outputs/mapping/benchmark/missing_rules.txt .diagnostic/missing_rules.txt
+          fi
           if [[ -d benchmark/build/outputs ]]; then
             while IFS= read -r -d '' file; do
               cp --parents "$file" .diagnostic/
@@ -154,7 +104,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add .diagnostic
           if ! git diff --cached --quiet; then
-            git commit -m "Collect temporary benchmark R8 diagnostics"
+            git commit -m "Collect temporary benchmark R8 candidate diagnostics"
             git push origin HEAD:arena/a229e4a5-my-gallery
           fi
 
@@ -162,11 +112,11 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: benchmark-r8-diagnostic-${{ github.run_id }}
+          name: benchmark-r8-candidate-${{ github.run_id }}
           path: |
-            baseline-r8.log
-            provisional-r8.log
-            benchmark-*-dependencies.txt
+            candidate-r8.log
+            candidate-r8.exit-code
+            candidate-*-dependencies.txt
             **/missing_rules.txt
             benchmark/build/outputs/mapping/**
             benchmark/build/outputs/**/*.txt
