@@ -108,14 +108,26 @@ class TdlibDatabaseKeyStore @Inject constructor(
     }
 
     private fun wrap(databaseKey: ByteArray): ByteArray {
-        val iv = ByteArray(IV_BYTES).also { SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, wrappingKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
-        val encrypted = cipher.doFinal(databaseKey)
-        return ByteArray(1 + iv.size + encrypted.size).also { output ->
-            output[0] = FORMAT_VERSION.toByte()
-            iv.copyInto(output, destinationOffset = 1)
-            encrypted.copyInto(output, destinationOffset = 1 + iv.size)
+        // The Keystore key requires randomized encryption, so the cipher must generate the IV.
+        cipher.init(Cipher.ENCRYPT_MODE, wrappingKey())
+        val iv = cipher.iv ?: throw SecurityException("The secure database key is unavailable.")
+        try {
+            if (iv.size != IV_BYTES) {
+                throw SecurityException("The secure database key is unavailable.")
+            }
+            val encrypted = cipher.doFinal(databaseKey)
+            try {
+                return ByteArray(1 + iv.size + encrypted.size).also { output ->
+                    output[0] = FORMAT_VERSION.toByte()
+                    iv.copyInto(output, destinationOffset = 1)
+                    encrypted.copyInto(output, destinationOffset = 1 + iv.size)
+                }
+            } finally {
+                encrypted.fill(0)
+            }
+        } finally {
+            iv.fill(0)
         }
     }
 
