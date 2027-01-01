@@ -34,6 +34,15 @@
     <string name="error_gallery_message">Something went wrong while reading the local index.</string>
     <string name="error_with_cached_message">Couldn’t refresh. Your saved photos are still available.</string>
     <string name="refresh_gallery">Refresh gallery</string>
+    <string name="report_problem_action">Report a problem</string>
+    <string name="report_problem_title">Report a problem</string>
+    <string name="report_problem_description">What happened?</string>
+    <string name="report_problem_hint">For example: the gallery is empty after signing in.</string>
+    <string name="report_problem_message">Describe the issue, then choose an email or another app to send the report. Review it before sending.</string>
+    <string name="report_problem_privacy">Diagnostics include app version, device model, supported ABIs, and connection status. Do not include passwords, API credentials, or login codes.</string>
+    <string name="report_share">Share report</string>
+    <string name="report_share_title">Share problem report</string>
+    <string name="report_share_error">The report could not be shared. Try again.</string>
     <string name="retry">Retry</string>
     <string name="cancel">Cancel</string>
     <string name="offline_title">You’re offline</string>
