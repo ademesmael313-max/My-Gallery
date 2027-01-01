@@ -55,9 +55,8 @@ android {
         }
         buildConfigField("Boolean", "APP_LOCK_ENABLED", "true")
 
-        // Values come only from the ignored repository-root local.properties file.
-        buildConfigField("String", "TELEGRAM_API_ID", quoted(localProperty("telegram.api_id")))
-        buildConfigField("String", "TELEGRAM_API_HASH", quoted(localProperty("telegram.api_hash")))
+        // API credentials are entered and encrypted in the app. Only the unrelated channel
+        // invite link remains a build-time value in the ignored local.properties file.
         buildConfigField("String", "TELEGRAM_INVITE_LINK", quoted(localProperty("telegram.invite_link")))
     }
 

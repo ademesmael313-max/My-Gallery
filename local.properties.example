@@ -1,7 +1,5 @@
-# Copy to the repository-root local.properties and fill in values from https://my.telegram.org.
-# local.properties is ignored by Git. Never commit or hard-code these values.
-telegram.api_id=
-telegram.api_hash=
+# API ID and API hash are entered inside My Gallery and encrypted on the device.
+# Do not put Telegram API credentials in this file or in source control.
 telegram.invite_link=
 
 # Optional for debug/benchmark builds. Required for a signed release APK.

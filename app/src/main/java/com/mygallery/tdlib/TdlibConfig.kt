@@ -1,22 +1,45 @@
 package com.mygallery.tdlib
 
 import com.mygallery.BuildConfig
+import com.mygallery.core.tdlib.TelegramConfig
 import com.mygallery.core.tdlib.parseTelegramConfig
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** Build-time values loaded from the ignored repository-root local.properties file. */
+/**
+ * Resolves Telegram settings for the current TDLib client.
+ *
+ * App-entered credentials are read from encrypted private storage. API ID/hash build fields are
+ * intentionally absent; only the unrelated channel invite link remains a build-time value.
+ */
 @Singleton
-class TdlibConfig @Inject constructor() {
-    private val config = parseTelegramConfig(
-        apiId = BuildConfig.TELEGRAM_API_ID,
-        apiHash = BuildConfig.TELEGRAM_API_HASH,
+class TdlibConfig @Inject constructor(
+    private val credentialStore: TelegramApiCredentialStore,
+) {
+    private val buildConfig = parseTelegramConfig(
+        apiId = "",
+        apiHash = "",
         inviteLink = BuildConfig.TELEGRAM_INVITE_LINK,
     )
 
-    val apiId: Int? = config.apiId
-    val apiHash: String = config.apiHash
+    /** Reads a consistent pair so a credential update cannot mix an old ID with a new hash. */
+    fun currentCredentials(): TelegramConfig {
+        val stored = credentialStore.read() ?: return buildConfig
+        return buildConfig.copy(
+            apiId = stored.apiId,
+            apiHash = stored.apiHash,
+        )
+    }
+
+    val apiId: Int?
+        get() = currentCredentials().apiId
+
+    val apiHash: String
+        get() = currentCredentials().apiHash
+
     // Resolved only after authorization; never log or hard-code this value.
-    val inviteLink: String = config.inviteLink
+    val inviteLink: String
+        get() = buildConfig.inviteLink
+
     val applicationVersion: String = BuildConfig.VERSION_NAME
 }

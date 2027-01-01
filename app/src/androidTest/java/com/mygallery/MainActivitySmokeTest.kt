@@ -14,11 +14,15 @@ class MainActivitySmokeTest {
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun activityReachesAGalleryOrLoginDestination() {
+    fun activityReachesAGalleryLoginOrConnectionDestination() {
         val gallery = composeRule.onAllNodesWithText("My Gallery").fetchSemanticsNodes()
         val login = composeRule.onAllNodesWithText("Sign in to your cloud account")
             .fetchSemanticsNodes()
+        val connection = composeRule.onAllNodesWithText("Connect Telegram").fetchSemanticsNodes()
 
-        assertTrue("Expected the gallery or login main destination", gallery.isNotEmpty() || login.isNotEmpty())
+        assertTrue(
+            "Expected the gallery, login, or connection main destination",
+            gallery.isNotEmpty() || login.isNotEmpty() || connection.isNotEmpty(),
+        )
     }
 }

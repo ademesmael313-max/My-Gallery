@@ -34,6 +34,8 @@ import com.mygallery.feature.R
 fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val closed = state.tdlib.status == TdlibStatus.CLOSED
+    val phoneUnavailable = state.tdlib.status == TdlibStatus.AUTHENTICATING &&
+        state.step == LoginStep.PHONE
 
     Scaffold { innerPadding ->
         Column(
@@ -77,12 +79,13 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
                                 placeholder = { Text(stringResource(R.string.login_phone_hint)) },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                enabled = !state.isSubmitting,
+                                enabled = !state.isSubmitting && !phoneUnavailable,
                             )
                             Button(
                                 onClick = viewModel::submitPhoneNumber,
                                 modifier = Modifier.fillMaxWidth(),
-                                enabled = state.phoneNumber.isNotBlank() && !state.isSubmitting,
+                                enabled = state.phoneNumber.isNotBlank() &&
+                                    !state.isSubmitting && !phoneUnavailable,
                             ) {
                                 Text(stringResource(R.string.login_continue))
                             }
@@ -136,7 +139,9 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
                             .size(32.dp),
                     )
                     Text(
-                        text = stringResource(R.string.login_working),
+                        text = stringResource(
+                            if (phoneUnavailable) R.string.login_connecting else R.string.login_working,
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

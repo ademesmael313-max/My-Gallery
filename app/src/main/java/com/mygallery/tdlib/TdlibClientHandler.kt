@@ -1,15 +1,20 @@
 package com.mygallery.tdlib
 
+import com.mygallery.core.tdlib.ChannelSyncState
 import com.mygallery.core.tdlib.ChannelSyncStatus
 import com.mygallery.core.tdlib.FloodWaitPolicy
+import com.mygallery.core.tdlib.TELEGRAM_CREDENTIALS_REQUIRED_MESSAGE
+import com.mygallery.core.tdlib.TELEGRAM_CREDENTIAL_STORAGE_MESSAGE
 import com.mygallery.core.tdlib.TdlibState
 import com.mygallery.core.tdlib.TdlibStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import org.drinkless.tdlib.JsonClient
 import org.json.JSONException
 import org.json.JSONObject
@@ -17,43 +22,117 @@ import org.json.JSONObject
 /** Internal client lifecycle, request correlation, and the single TDLib receive loop. */
 
 internal fun AndroidTdlibController.startImpl() {
-    if (closeRequested.get() || logoutInProgress.get()) return
-    if (started.get() && mutableState.value.status != TdlibStatus.CLOSED) return
-    if (!initializing.compareAndSet(false, true)) return
+    if (logoutInProgress.get()) return
+    val status = mutableState.value.status
+    if (status == TdlibStatus.WAITING_FOR_API_CREDENTIALS) return
+    val canStart = !started.get() || status == TdlibStatus.IDLE ||
+        status == TdlibStatus.CLOSED || status == TdlibStatus.ERROR
+    if (!canStart) return
+
     started.set(true)
-    parametersSent.set(false)
-    databaseEncryptionReady.set(false)
-    databaseKey = null
-    useLegacyDatabaseKey = false
-    databaseDirectoryHasFiles = false
-    readyHandledForClient = null
+    startRequested.set(true)
     mutableState.value = TdlibState(status = TdlibStatus.STARTING)
     scope.launch {
-        try {
-            initialize()
-        } finally {
-            initializing.set(false)
+        lifecycleMutex.withLock {
+            // A credential save can cancel a queued start by clearing this flag. The mutex makes
+            // that handoff deterministic; only one native client generation is created at a time.
+            while (startRequested.getAndSet(false)) {
+                initializing.set(true)
+                try {
+                    replaceClient()
+                    initialize()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    fail("TDLib could not start. Check the local configuration and try again.")
+                } catch (_: LinkageError) {
+                    fail("TDLib native library could not be linked.")
+                } finally {
+                    initializing.set(false)
+                }
+            }
         }
     }
 }
 
-internal suspend fun AndroidTdlibController.initialize() {
-    val apiId = config.apiId
-    when {
-        apiId == null || apiId <= 0 -> {
-            fail("Add a valid telegram.api_id to the ignored local.properties file.")
-            return
-        }
-        config.apiHash.isBlank() -> {
-            fail("Add telegram.api_hash to the ignored local.properties file.")
-            return
+/** Stops the previous native generation before any replacement client can be created. */
+internal suspend fun AndroidTdlibController.replaceClient() {
+    closeRequested.set(true)
+    val oldReceiveJob = receiveJob
+    val oldDownloadWorkersJob = downloadWorkersJob
+    val oldSyncScheduleJob = syncScheduleJob
+    cancelChannelSync()
+    resetDownloadWorkers()
+    downloadQueue.close()
+
+    val oldId = clientId
+    // Invalidate the generation before cancellation completes so late native updates cannot
+    // authorize a request or mutate state belonging to the replacement.
+    clientId = null
+    channelId = null
+    readyHandledForClient = null
+    pendingRequests.values.forEach { it.result.cancel() }
+    pendingRequests.clear()
+
+    if (oldId != null) {
+        try {
+            JsonClient.send(oldId, JSONObject().put("@type", "close").toString())
+        } catch (_: Exception) {
+            // The old client may already be closed; joining its receive loop is still required.
+        } catch (_: LinkageError) {
+            // The native library may already be unavailable during process teardown.
         }
     }
+    oldReceiveJob?.join()
+    oldDownloadWorkersJob?.join()
+    oldSyncScheduleJob?.join()
+    receiveJob = null
+
+    parametersSent.set(false)
+    databaseEncryptionReady.set(false)
+    databaseKey = null
+    activeApiId = null
+    activeApiHash = ""
+    useLegacyDatabaseKey = false
+    databaseDirectoryHasFiles = false
+    downloadWorkersStarted.set(false)
+    // A closed Channel cannot be reused. Install a fresh queue only after its old workers stop.
+    downloadQueue = Channel(Channel.UNLIMITED)
+    mutableSyncState.value = ChannelSyncState()
+    closeRequested.set(false)
+}
+
+internal suspend fun AndroidTdlibController.initialize() {
+    val credentials = try {
+        config.currentCredentials()
+    } catch (_: Exception) {
+        activeApiId = null
+        activeApiHash = ""
+        mutableState.value = TdlibState(
+            status = TdlibStatus.WAITING_FOR_API_CREDENTIALS,
+            message = TELEGRAM_CREDENTIAL_STORAGE_MESSAGE,
+        )
+        return
+    }
+    val apiId = credentials.apiId
+    val apiHash = credentials.apiHash
+    if (apiId == null || apiId <= 0 || apiHash.isBlank()) {
+        activeApiId = null
+        activeApiHash = ""
+        mutableState.value = TdlibState(
+            status = TdlibStatus.WAITING_FOR_API_CREDENTIALS,
+            message = TELEGRAM_CREDENTIALS_REQUIRED_MESSAGE,
+        )
+        return
+    }
+    // Capture one consistent pair for this client. Saving a replacement while an old client is
+    // closing cannot change the parameters sent by that old generation.
+    activeApiId = apiId
+    activeApiHash = apiHash
 
     try {
         if (clientId != null) {
-            // Invalidate the old generation before cancelling work. Otherwise its receive loop
-            // can still accept authorization and file updates while the replacement starts.
+            // Defensive cleanup for direct internal callers; normal starts use replaceClient().
             clientId = null
             channelId = null
             pendingRequests.values.forEach { it.result.cancel() }
@@ -80,6 +159,8 @@ internal suspend fun AndroidTdlibController.initialize() {
                 .put("@type", "getOption")
                 .put("name", "version"),
         )
+    } catch (error: CancellationException) {
+        throw error
     } catch (_: UnsatisfiedLinkError) {
         fail("TDLib native library is missing or incompatible with this device ABI.")
     } catch (_: LinkageError) {
@@ -311,7 +392,11 @@ internal fun AndroidTdlibController.requireClientGeneration(id: Int) {
 }
 
 internal fun AndroidTdlibController.closeImpl() {
-    if (!closeRequested.compareAndSet(false, true)) return
+    startRequested.set(false)
+    val firstCloseRequest = closeRequested.compareAndSet(false, true)
+    // A credential rejection can arrive after another close request. If a native generation is
+    // still present, finish its best-effort close instead of returning and leaking that client.
+    if (!firstCloseRequest && clientId == null) return
     cancelChannelSync()
     resetDownloadWorkers()
     downloadQueue.close()

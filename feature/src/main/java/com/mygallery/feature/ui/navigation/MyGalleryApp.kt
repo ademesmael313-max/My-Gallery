@@ -15,6 +15,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.mygallery.core.tdlib.TdlibStatus
+import com.mygallery.feature.ui.login.ConnectionSetupScreen
 import com.mygallery.feature.ui.login.LoginScreen
 
 @Composable
@@ -33,7 +34,11 @@ fun MyGalleryApp() {
                 startDestination = startDestination,
             ) {
                 composable<LoginRoute> {
-                    LoginScreen()
+                    if (tdlibState.status == TdlibStatus.WAITING_FOR_API_CREDENTIALS) {
+                        ConnectionSetupScreen()
+                    } else {
+                        LoginScreen()
+                    }
                 }
                 composable<GalleryRoute> {
                     AdaptiveGalleryNavigation(
@@ -46,6 +51,7 @@ fun MyGalleryApp() {
 }
 
 private fun requiresLogin(status: TdlibStatus): Boolean = when (status) {
+    TdlibStatus.WAITING_FOR_API_CREDENTIALS,
     TdlibStatus.WAITING_FOR_PHONE_NUMBER,
     TdlibStatus.WAITING_FOR_CODE,
     TdlibStatus.WAITING_FOR_PASSWORD,

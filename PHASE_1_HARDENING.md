@@ -89,9 +89,9 @@ The relevant source files are saved at these workspace paths (new files are mark
 
 ### Earlier hardening
 
-- Telegram `api_id`, `api_hash`, and `invite_link` still come only from ignored root
-  `local.properties`; parsing now trims values and leaves malformed IDs to the existing safe
-  startup validation. No credential values are logged by the new parser.
+- Earlier builds read Telegram `api_id`, `api_hash`, and `invite_link` only from ignored root
+  `local.properties`. The current app enters API ID/hash in its Connection setup screen and stores
+  them with Android Keystore; only the invite link remains a build-time value.
 - Permanent photo deletion and verified local-original cleanup now require an explicit confirmation
   argument at the repository/backup boundaries and a confirmation dialog in the library UI.
 - The legacy daily trash purge is cancelled and its compatibility worker is a no-op. The 30-day
@@ -108,7 +108,7 @@ The relevant source files are saved at these workspace paths (new files are mark
 
 ```bash
 cp local.properties.example local.properties
-# Fill telegram.api_id, telegram.api_hash, and telegram.invite_link locally.
+# Optionally fill telegram.invite_link locally; enter API ID/hash inside My Gallery.
 # Never commit local.properties or paste its values into chat.
 
 export ANDROID_SDK_ROOT="$HOME/Android/Sdk"  # adjust for the installation

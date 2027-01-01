@@ -1,6 +1,11 @@
 package com.mygallery.core.error
 
 import com.mygallery.core.tdlib.DOCUMENT_POSTING_PERMISSION_MESSAGE
+import com.mygallery.core.tdlib.INVALID_TELEGRAM_API_HASH_MESSAGE
+import com.mygallery.core.tdlib.INVALID_TELEGRAM_API_ID_MESSAGE
+import com.mygallery.core.tdlib.TELEGRAM_CREDENTIALS_REJECTED_MESSAGE
+import com.mygallery.core.tdlib.TELEGRAM_CREDENTIALS_REQUIRED_MESSAGE
+import com.mygallery.core.tdlib.TELEGRAM_CREDENTIAL_STORAGE_MESSAGE
 
 /**
  * Allows only application-authored validation text to cross a UI/persistence boundary.
@@ -40,8 +45,11 @@ object UserErrorMessage {
         "A channel message cannot be deleted for all users.",
         "Person name cannot be empty.",
         "Person does not exist.",
-        "Add a valid telegram.api_id to the ignored local.properties file.",
-        "Add telegram.api_hash to the ignored local.properties file.",
+        INVALID_TELEGRAM_API_ID_MESSAGE,
+        INVALID_TELEGRAM_API_HASH_MESSAGE,
+        TELEGRAM_CREDENTIALS_REQUIRED_MESSAGE,
+        TELEGRAM_CREDENTIALS_REJECTED_MESSAGE,
+        TELEGRAM_CREDENTIAL_STORAGE_MESSAGE,
         "TDLib native library is missing or incompatible with this device ABI.",
         "TDLib native library could not be linked.",
         "Secure database storage is unavailable. Your existing data was not deleted.",

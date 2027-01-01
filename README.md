@@ -153,12 +153,13 @@ Ninja. See [docs/TDLIB.md](docs/TDLIB.md) for the official SDK package commands.
 
 ```bash
 cp local.properties.example local.properties
-# Fill telegram.api_id, telegram.api_hash, and telegram.invite_link locally.
-# The values come from https://my.telegram.org; do not commit this file.
+# Optionally fill telegram.invite_link locally if your channel requires it.
+# Do not commit this file. API ID/hash are entered inside My Gallery instead.
 ```
 
 The invite link is used after authorization to resolve the configured channel. API ID/hash are
-needed for TDLib initialization. No real credentials are included in this repository.
+entered on My Gallery’s **Connect Telegram** screen and encrypted in private on-device storage;
+they are not required in `local.properties` or source. No real credentials are included here.
 
 ### 3. Generate the official native libraries
 

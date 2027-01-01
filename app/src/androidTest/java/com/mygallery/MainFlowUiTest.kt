@@ -20,6 +20,8 @@ import com.mygallery.core.theme.MyGalleryTheme
 import com.mygallery.core.tdlib.TdlibState
 import com.mygallery.core.tdlib.TdlibStatus
 import com.mygallery.feature.ui.components.MediaImage
+import com.mygallery.feature.ui.login.ConnectionSetupScreen
+import com.mygallery.feature.ui.login.ConnectionSetupViewModel
 import com.mygallery.feature.ui.login.LoginScreen
 import com.mygallery.feature.ui.login.LoginViewModel
 import com.mygallery.feature.ui.security.AppLockGate
@@ -54,6 +56,26 @@ class MainFlowUiTest {
         assertEquals("+1 555 123 4567", controller.submittedPhone)
         assertEquals("123456", controller.submittedCode)
         composeRule.onNodeWithText("Sign in again").assertIsDisplayed()
+    }
+
+    @Test
+    fun connectionSetupSavesApiCredentialsThroughTheApp() {
+        val controller = FakeTdlibController(
+            TdlibState(status = TdlibStatus.WAITING_FOR_API_CREDENTIALS),
+        )
+        composeRule.setContent {
+            MyGalleryTheme {
+                ConnectionSetupScreen(viewModel = ConnectionSetupViewModel(controller))
+            }
+        }
+
+        composeRule.onAllNodes(hasSetTextAction())[0].performTextInput("12345")
+        composeRule.onAllNodes(hasSetTextAction())[1].performTextInput("test-hash")
+        composeRule.onNodeWithText("Save and sign in").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("12345", controller.savedApiId)
+        assertEquals("test-hash", controller.savedApiHash)
     }
 
     @Test
