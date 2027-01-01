@@ -3,13 +3,11 @@ package com.mygallery.tdlib
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.system.Os
 import com.mygallery.core.tdlib.TelegramApiCredentials
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -97,20 +95,10 @@ class TelegramApiCredentialStore @Inject constructor(
                 output.write(bytes)
                 output.fd.sync()
             }
-            try {
-                Files.move(
-                    temporary.toPath(),
-                    credentialFile.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(
-                    temporary.toPath(),
-                    credentialFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            }
+            // POSIX rename atomically replaces an existing destination on Android. Unlike
+            // Files.move(ATOMIC_MOVE), it does not ignore REPLACE_EXISTING or depend on a
+            // java.nio.file provider that some Android devices implement inconsistently.
+            Os.rename(temporary.absolutePath, credentialFile.absolutePath)
         } catch (error: SecurityException) {
             throw error
         } catch (_: Exception) {
