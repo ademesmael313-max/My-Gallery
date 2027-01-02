@@ -15,7 +15,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -45,10 +47,12 @@ class ViewerDismissState {
     }
 }
 
-/** True when the system animator duration scale is not zero. */
+/** True when both the system animator and Compose motion duration scales allow motion. */
 @Composable
 fun rememberAnimationsEnabled(): Boolean {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val composeScale = scope.coroutineContext[MotionDurationScale]?.scaleFactor
     var enabled by remember { mutableStateOf(readAnimationsEnabled(context)) }
     DisposableEffect(context) {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -60,7 +64,8 @@ fun rememberAnimationsEnabled(): Boolean {
         context.contentResolver.registerContentObserver(uri, false, observer)
         onDispose { context.contentResolver.unregisterContentObserver(observer) }
     }
-    return enabled
+    val composeAnimationsEnabled = composeScale?.let { it > 0f } ?: true
+    return enabled && composeAnimationsEnabled
 }
 
 private fun readAnimationsEnabled(context: Context): Boolean = try {
