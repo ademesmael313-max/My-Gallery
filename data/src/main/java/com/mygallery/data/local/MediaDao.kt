@@ -14,6 +14,7 @@ import com.mygallery.core.tdlib.isPersistentRemoteFileIdentity
 import com.mygallery.core.tdlib.isValidRemoteId
 import com.mygallery.core.tdlib.isValidRemoteUniqueId
 import com.mygallery.core.tdlib.isVerifiedRemoteIdRotation
+import com.mygallery.core.tdlib.isVerifiedRemoteIdRotationForNativeFile
 import com.mygallery.core.tdlib.isPersistentTdlibMessageId
 import com.mygallery.core.tdlib.isValidTdlibMessageId
 import com.mygallery.core.tdlib.parseRequestedCursors
@@ -780,8 +781,8 @@ interface MediaDao {
         }
 
         // The expected row is captured before TDLib I/O. A changed nonblank remote.id is
-        // reconciled only when that exact row/chat/message snapshot still matches and the stable
-        // unique_id is unchanged. The subsequent strict SQL predicates remain unchanged.
+        // reconciled only for the exact row/chat/message snapshot or for the same native file ID
+        // and stable unique_id. The subsequent strict SQL predicates remain unchanged.
         val exactExpectedRow = expectedRow != null &&
             current.id == expectedRow.id && current.chatId == expectedRow.chatId &&
             current.messageId == expectedRow.messageId &&
@@ -795,16 +796,27 @@ interface MediaDao {
         fun rotationVerified(
             cachedRemoteFileId: String,
             cachedRemoteUniqueId: String,
+            cachedNativeFileId: Int,
             update: MediaDownloadUpdate,
-        ): Boolean = isVerifiedRemoteIdRotation(
-            cachedRemoteFileId,
-            cachedRemoteUniqueId,
-            update.remoteFileId,
-            update.remoteUniqueId,
-            exactExpectedRow,
-        )
+        ): Boolean {
+            val nativeRotationVerified = isVerifiedRemoteIdRotationForNativeFile(
+                requestedNativeFileId = cachedNativeFileId,
+                downloadedNativeFileId = update.fileId,
+                cachedRemoteFileId = cachedRemoteFileId,
+                cachedRemoteUniqueId = cachedRemoteUniqueId,
+                observedRemoteFileId = update.remoteFileId,
+                observedRemoteUniqueId = update.remoteUniqueId,
+            )
+            return nativeRotationVerified || isVerifiedRemoteIdRotation(
+                cachedRemoteFileId,
+                cachedRemoteUniqueId,
+                update.remoteFileId,
+                update.remoteUniqueId,
+                exactExpectedRow,
+            )
+        }
         // Blank cached IDs retain the existing backfill predicates below. Only a known nonblank
-        // ID takes the new exact-row rotation branch.
+        // ID takes the verified rotation branch.
         val fullRemoteIdUpdate = fullUpdate?.takeIf {
             current.remoteFileId.isNotEmpty() && current.remoteFileId != it.remoteFileId
         }
@@ -814,16 +826,28 @@ interface MediaDao {
         }
         if (fullRemoteIdUpdate != null || thumbnailRemoteIdUpdate != null) {
             fullRemoteIdUpdate?.let { update ->
-                require(rotationVerified(current.remoteFileId, current.remoteUniqueId, update)) {
-                    "The full-file remote identity changed without exact row verification."
+                require(
+                    rotationVerified(
+                        current.remoteFileId,
+                        current.remoteUniqueId,
+                        current.tdlibFileId,
+                        update,
+                    ),
+                ) {
+                    "The full-file remote identity changed without stable identity verification."
                 }
             }
             thumbnailRemoteIdUpdate?.let { update ->
-                require(rotationVerified(
-                    current.thumbnailRemoteFileId,
-                    current.thumbnailRemoteUniqueId,
-                    update,
-                )) { "The thumbnail remote identity changed without exact row verification." }
+                require(
+                    rotationVerified(
+                        current.thumbnailRemoteFileId,
+                        current.thumbnailRemoteUniqueId,
+                        current.thumbnailFileId,
+                        update,
+                    ),
+                ) {
+                    "The thumbnail remote identity changed without stable identity verification."
+                }
             }
             val reconciled = current.copy(
                 tdlibFileId = if (fullRemoteIdUpdate != null) {
