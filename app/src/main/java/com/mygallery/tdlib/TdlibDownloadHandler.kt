@@ -2052,7 +2052,7 @@ internal suspend fun AndroidTdlibController.applyFile(
             } else {
                 0L
             }
-            val fileSize = file.optLong("size", 0L).takeIf { it > 0L }
+            val fileSize = file.optLong("size", 0L)
             val totalBytes = if (fileSize > 0L) {
                 minOf(range.limit, (fileSize - range.offset).coerceAtLeast(0L))
             } else {
