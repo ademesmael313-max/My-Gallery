@@ -4,6 +4,7 @@ import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.MediaKind
 import com.mygallery.core.domain.PortableArchiveReference
 import kotlinx.coroutines.flow.StateFlow
+import java.io.File
 
 enum class TdlibStatus {
     IDLE,
@@ -169,6 +170,33 @@ interface TdlibController {
         val path = downloadOriginal(item)
         onProgress(if (path == null) 0f else 1f)
         return path
+    }
+
+    /**
+     * Resolves a ready range for streaming. The default keeps lightweight implementations
+     * functional by reading a complete original; Android overrides this with TDLib ranges.
+     */
+    suspend fun downloadOriginalRange(
+        item: MediaItem,
+        offset: Long,
+        limit: Long,
+        onProgress: (Float) -> Unit = {},
+    ): TdlibFileRange? {
+        require(offset >= 0L && limit > 0L) { "A non-negative offset and positive limit are required." }
+        val path = downloadOriginalWithProgress(item, onProgress) ?: return null
+        val file = File(path)
+        val fileSize = file.length()
+        if (!file.isFile || fileSize <= 0L || offset > fileSize ||
+            item.byteCount > 0L && fileSize != item.byteCount
+        ) return null
+        val readyBytes = limit.coerceAtMost(fileSize - offset)
+        return TdlibFileRange(
+            path = path,
+            offset = offset,
+            readyBytes = readyBytes,
+            fileSize = fileSize,
+            completed = true,
+        )
     }
 
     /**

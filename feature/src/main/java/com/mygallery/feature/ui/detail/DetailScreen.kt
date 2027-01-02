@@ -311,6 +311,7 @@ fun DetailScreen(
                             item = item,
                             interactive = downloadsEnabled && !ambientMode && !infoVisible,
                             download = viewModel::downloadVideo,
+                            rangeDownload = viewModel::downloadVideoRange,
                             cancelDownload = viewModel::cancelVideoDownload,
                             onDismiss = requestBack,
                             onShowInfo = { infoVisible = true },

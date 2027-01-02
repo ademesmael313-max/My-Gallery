@@ -11,6 +11,7 @@ import com.mygallery.core.domain.isTimeCapsuleHidden
 import com.mygallery.core.domain.isVideoActionAllowed
 import com.mygallery.core.network.NetworkMonitor
 import com.mygallery.core.tdlib.TdlibController
+import com.mygallery.core.tdlib.TdlibFileRange
 import com.mygallery.core.tdlib.VisibleMediaDownload
 import com.mygallery.core.timeline.toPlaceholderMedia
 import com.mygallery.core.viewer.viewerWindow
@@ -352,6 +353,16 @@ class DetailViewModel @Inject constructor(
     ): String? {
         requireActionableVideo(item)
         return tdlibController.downloadOriginalWithProgress(item, onProgress)
+    }
+
+    suspend fun downloadVideoRange(
+        item: MediaItem,
+        offset: Long,
+        limit: Long,
+        onProgress: (Float) -> Unit,
+    ): TdlibFileRange? {
+        requireActionableVideo(item)
+        return tdlibController.downloadOriginalRange(item, offset, limit, onProgress)
     }
 
     fun cancelVideoDownload(item: MediaItem) {

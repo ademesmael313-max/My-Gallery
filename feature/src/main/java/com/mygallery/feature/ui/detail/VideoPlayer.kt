@@ -66,6 +66,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.mygallery.core.domain.MediaItem
@@ -82,13 +83,14 @@ import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.roundToInt
 
-/** Complete-file Media3 playback. Ranged TDLib playback is a separate increment. */
+/** Complete-file and bounded-range Media3 playback for verified gallery videos. */
 @Composable
 fun VideoPlayer(
     item: MediaItem,
     modifier: Modifier = Modifier,
     interactive: Boolean = true,
     download: suspend (MediaItem, (Float) -> Unit) -> String?,
+    rangeDownload: TdlibRangeDownload,
     cancelDownload: (MediaItem) -> Unit,
     onDismiss: (Boolean) -> Unit,
     onShowInfo: () -> Unit,
@@ -103,6 +105,8 @@ fun VideoPlayer(
     val player = remember(item.id) { ExoPlayer.Builder(context).build() }
 
     var localPath by remember(item.id) { mutableStateOf(completeVideoPath(item)) }
+    var remotePlayback by remember(item.id) { mutableStateOf(false) }
+    var streaming by remember(item.id) { mutableStateOf(false) }
     var downloading by remember(item.id) { mutableStateOf(false) }
     var cancelling by remember(item.id) { mutableStateOf(false) }
     var downloadProgress by remember(item.id) { mutableFloatStateOf(0f) }
@@ -121,13 +125,44 @@ fun VideoPlayer(
     val currentOnShowInfo by rememberUpdatedState(onShowInfo)
     val currentInteractive by rememberUpdatedState(interactive)
 
-    fun playPath(path: String) {
+    fun playSource(uri: Uri, path: String?, remote: Boolean) {
         playerError = null
-        player.setMediaItem(PlayerMediaItem.fromUri(Uri.fromFile(File(path))))
+        val dataSourceFactory = TdlibVideoDataSourceFactory(
+            item = item,
+            mediaUri = uri,
+            localPath = path,
+            rangeDownload = rangeDownload,
+            cancelDownload = cancelDownload,
+            onProgress = { progress ->
+                val normalized = progress.coerceIn(0f, 1f)
+                downloadProgress = normalized
+                if (remote) streaming = normalized < 1f
+            },
+        )
+        player.setMediaSource(
+            ProgressiveMediaSource.Factory(dataSourceFactory)
+                .createMediaSource(PlayerMediaItem.fromUri(uri)),
+        )
+        remotePlayback = remote
+        streaming = remote
         player.prepare()
         if (playbackPosition.longValue > 0L) player.seekTo(playbackPosition.longValue)
-        player.playWhenReady = true
-        player.play()
+        if (currentInteractive) {
+            player.playWhenReady = true
+            player.play()
+        } else {
+            player.pause()
+        }
+    }
+
+    fun playPath(path: String) = playSource(Uri.fromFile(File(path)), path, remote = false)
+
+    fun playRemote() {
+        if (!interactive || downloading || cancelling) return
+        downloadError = null
+        playerError = null
+        downloadProgress = 0f
+        playSource(remoteVideoUri(item), path = null, remote = true)
     }
 
     fun startDownload() {
@@ -138,6 +173,11 @@ fun VideoPlayer(
             playerError = null
             playPath(cached)
             return
+        }
+        if (remotePlayback) {
+            player.stop()
+            streaming = false
+            remotePlayback = false
         }
         downloadJob?.cancel()
         downloadError = null
@@ -166,7 +206,7 @@ fun VideoPlayer(
     }
 
     fun cancelCurrentDownload() {
-        if (!downloading || cancelling) return
+        if ((!downloading && !streaming) || cancelling) return
         cancelling = true
         try {
             // This registers native cancellation before the coroutine is cancelled. The
@@ -176,6 +216,11 @@ fun VideoPlayer(
             downloadError = context.getString(R.string.video_cancel_failed)
         } finally {
             downloadJob?.cancel()
+            if (streaming) {
+                player.stop()
+                streaming = false
+                remotePlayback = false
+            }
             downloading = false
             cancelling = false
         }
@@ -184,15 +229,15 @@ fun VideoPlayer(
     fun togglePlay() {
         if (!interactive || downloading || cancelling) return
         val path = localPath?.takeIf { isCompleteVideoFile(item, it) }
-        if (path == null) {
-            startDownload()
+        if (path == null && !remotePlayback) {
+            playRemote()
         } else if (player.isPlaying) {
             resumeWhenActive = false
             player.pause()
         } else if (player.playbackState == Player.STATE_IDLE ||
             player.currentMediaItem == null
         ) {
-            playPath(path)
+            if (path != null) playPath(path) else playRemote()
         } else if (player.playbackState == Player.STATE_ENDED) {
             playbackPosition.longValue = 0L
             player.seekTo(0L)
@@ -216,15 +261,18 @@ fun VideoPlayer(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
+                    streaming = false
                     playbackDuration.longValue = player.duration.coerceAtLeast(0L)
                 }
                 if (playbackState == Player.STATE_ENDED) {
+                    streaming = false
                     isPlaying = false
                     resumeWhenActive = false
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                streaming = false
                 playerError = context.getString(R.string.video_playback_failed)
             }
         }
@@ -247,15 +295,7 @@ fun VideoPlayer(
 
     LaunchedEffect(localPath, player) {
         val path = localPath ?: return@LaunchedEffect
-        player.setMediaItem(PlayerMediaItem.fromUri(Uri.fromFile(File(path))))
-        player.prepare()
-        if (playbackPosition.longValue > 0L) player.seekTo(playbackPosition.longValue)
-        if (currentInteractive) {
-            player.playWhenReady = true
-            player.play()
-        } else {
-            player.pause()
-        }
+        playPath(path)
     }
 
     LaunchedEffect(item.localPath) {
@@ -264,14 +304,14 @@ fun VideoPlayer(
     }
 
     LaunchedEffect(item.id, interactive) {
-        if (interactive && localPath == null) startDownload()
+        if (interactive && localPath == null && !remotePlayback) playRemote()
     }
 
     LaunchedEffect(interactive, player) {
         if (!interactive) {
             if (player.isPlaying) resumeWhenActive = true
             player.pause()
-        } else if (resumeWhenActive && localPath != null) {
+        } else if (resumeWhenActive && (localPath != null || remotePlayback)) {
             resumeWhenActive = false
             player.playWhenReady = true
             player.play()
@@ -286,7 +326,9 @@ fun VideoPlayer(
                     player.pause()
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    if (currentInteractive && resumeWhenActive && localPath != null) {
+                    if (currentInteractive && resumeWhenActive &&
+                        (localPath != null || remotePlayback)
+                    ) {
                         resumeWhenActive = false
                         player.playWhenReady = true
                         player.play()
@@ -328,13 +370,14 @@ fun VideoPlayer(
 
     DisposableEffect(item.id) {
         onDispose {
-            if (downloading) {
+            if (downloading || streaming || remotePlayback) {
                 try {
                     cancelDownload(item)
                 } catch (_: Exception) {
                     // The next download still performs all identity and ownership checks.
                 }
                 downloadJob?.cancel()
+                if (remotePlayback) player.stop()
             }
         }
     }
@@ -345,8 +388,9 @@ fun VideoPlayer(
             .background(Color.Black),
     ) {
         val path = localPath
+        val playbackVisible = path != null || remotePlayback
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (path == null) {
+            if (!playbackVisible) {
                 MediaImage(
                     item = item,
                     modifier = Modifier.fillMaxSize(),
@@ -401,7 +445,7 @@ fun VideoPlayer(
                         muted = !muted
                         player.volume = if (muted) 0f else 1f
                     },
-                    enabled = interactive && path != null,
+                    enabled = interactive && playbackVisible,
                 ) {
                     Icon(
                         imageVector = if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
@@ -429,7 +473,7 @@ fun VideoPlayer(
                 }
             }
 
-            if (downloading || cancelling || downloadError != null || playerError != null) {
+            if (downloading || streaming || cancelling || downloadError != null || playerError != null) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -437,7 +481,7 @@ fun VideoPlayer(
                         .padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    if (downloading || cancelling) {
+                    if (downloading || streaming || cancelling) {
                         Text(
                             text = context.getString(
                                 R.string.downloading_video,
@@ -501,7 +545,7 @@ fun VideoPlayer(
                     player.seekTo(playbackPosition.longValue)
                     seeking.value = false
                 },
-                enabled = interactive && path != null && durationMs > 0L,
+                enabled = interactive && playbackVisible && durationMs > 0L,
                 modifier = Modifier.weight(1f),
             )
             Text(
@@ -521,12 +565,15 @@ fun VideoPlayer(
                 )
             }
             IconButton(
-                onClick = onSave,
-                enabled = interactive && path != null && !downloading && !cancelling,
+                onClick = if (path != null) onSave else ::startDownload,
+                enabled = interactive && (path != null || remotePlayback) &&
+                    !downloading && !cancelling,
             ) {
                 Icon(
                     imageVector = Icons.Filled.Download,
-                    contentDescription = stringResource(R.string.save_video),
+                    contentDescription = stringResource(
+                        if (path != null) R.string.save_video else R.string.download_original,
+                    ),
                     tint = Color.White,
                 )
             }
@@ -536,3 +583,9 @@ fun VideoPlayer(
 
 private fun completeVideoPath(item: MediaItem): String? =
     item.localPath?.takeIf { isCompleteVideoFile(item, it) }
+
+private fun remoteVideoUri(item: MediaItem): Uri = Uri.Builder()
+    .scheme("tdlib")
+    .authority("video")
+    .appendPath(item.id)
+    .build()

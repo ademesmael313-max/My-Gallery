@@ -17,8 +17,10 @@ import com.mygallery.core.tdlib.isVerifiedRemoteIdRotationForNativeFile
 import com.mygallery.core.tdlib.VisibleMediaDownload
 import com.mygallery.core.tdlib.fullDownloadPriority
 import com.mygallery.core.tdlib.isPersistentTdlibMessageId
+import com.mygallery.core.tdlib.TdlibFileRange
 import com.mygallery.core.tdlib.normalizedDownloadProgress
 import com.mygallery.core.tdlib.offscreenFileIds
+import com.mygallery.core.tdlib.resolveTdlibFileRange
 import com.mygallery.core.tdlib.thumbnailDownloadPriority
 import com.mygallery.core.tdlib.validateFileIdentityMatches
 import com.mygallery.core.tdlib.visibleFileIds as visibleDownloadFileIds
@@ -42,6 +44,14 @@ import java.util.concurrent.TimeUnit
 /** Internal visible-window downloads, identity resolution, and cancellation ownership. */
 
 private const val GALLERY_DOWNLOAD_LOG_TAG = "GalleryDownload"
+
+internal data class TdlibRangeRequest(val offset: Long, val limit: Long) {
+    init {
+        require(offset >= 0L && limit > 0L) { "Invalid TDLib download range." }
+    }
+}
+
+internal typealias TdlibRangeCallback = (TdlibFileRange) -> Unit
 
 /**
  * Build a safe log message without TDLib exception messages or stack contents. Links,
@@ -76,6 +86,9 @@ private fun reportDownloadProgress(callback: ((Float) -> Unit)?, progress: Float
         // A failed UI callback must not fail or cancel the native download.
     }
 }
+
+private fun saturatedAdd(left: Long, right: Long): Long =
+    if (right > 0L && left > Long.MAX_VALUE - right) Long.MAX_VALUE else left + right
 
 /** The v1 numeric value is not proof of a RemoteFile.unique_id or a download target. */
 private fun isUnverifiedLegacyNumericIdentity(
@@ -115,6 +128,13 @@ internal suspend fun AndroidTdlibController.downloadOriginalWithProgressImpl(
     onProgress: (Float) -> Unit,
 ): String? {
     reportDownloadProgress(onProgress, 0f)
+    // A complete original must not race a player-owned sparse range for the same native ID.
+    // Cancel player work first, then wait for native ownership to become quiescent before
+    // acquiring the direct-download lock for the full request.
+    if (item.kind == MediaKind.VIDEO) {
+        cancelPlayerDownloadImpl(item)
+        cancelDownloadForItemImpl(item)
+    }
     val generation = directDownloadGeneration.get()
     return directDownloadMutex.withLock {
         requireDirectDownloadGeneration(generation)
@@ -122,9 +142,37 @@ internal suspend fun AndroidTdlibController.downloadOriginalWithProgressImpl(
     }
 }
 
+internal suspend fun AndroidTdlibController.downloadOriginalRangeImpl(
+    item: MediaItem,
+    offset: Long,
+    limit: Long,
+    onProgress: (Float) -> Unit,
+): TdlibFileRange? {
+    val range = TdlibRangeRequest(offset, limit)
+    reportDownloadProgress(onProgress, 0f)
+    var resolvedRange: TdlibFileRange? = null
+    val generation = directDownloadGeneration.get()
+    directDownloadMutex.withLock {
+        requireDirectDownloadGeneration(generation)
+        downloadOriginalResolved(
+            item = item,
+            // The callback also marks this as player-owned work so cancellation cannot
+            // accidentally cancel a visible-grid request for the same media row.
+            onProgress = onProgress,
+            range = range,
+            onRange = { resolvedRange = it },
+        )
+    }
+    return resolvedRange?.takeIf {
+        item.byteCount <= 0L || it.fileSize <= 0L || it.fileSize == item.byteCount
+    }
+}
+
 internal suspend fun AndroidTdlibController.downloadOriginalResolved(
     item: MediaItem,
     onProgress: ((Float) -> Unit)? = null,
+    range: TdlibRangeRequest? = null,
+    onRange: TdlibRangeCallback? = null,
 ): String? {
     if (cacheCleanupMediaIds.containsKey(item.id)) {
         throw CancellationException("This media row is being cache-cleaned.")
@@ -136,7 +184,7 @@ internal suspend fun AndroidTdlibController.downloadOriginalResolved(
         )
     ) return null
     val portable = item.id.startsWith("portable:")
-    if (portable) return downloadPortableOriginalResolved(item, onProgress)
+    if (portable) return downloadPortableOriginalResolved(item, onProgress, range, onRange)
     // Edited and other local rows own their files and are never refreshed through a channel.
     if (item.isLocalCopy || item.id.startsWith("local:")) return null
     val hasChannelIdentity = item.chatId != 0L || item.messageId != 0L
@@ -156,9 +204,11 @@ internal suspend fun AndroidTdlibController.downloadOriginalResolved(
                 expectedRemoteUniqueId = expectedRemoteUniqueId,
                 expectedItemId = item.id,
                 onProgress = onProgress,
+                range = range,
+                onRange = onRange,
             )
         } else {
-            downloadLegacyUniqueOriginalResolved(item, onProgress)
+            downloadLegacyUniqueOriginalResolved(item, onProgress, range, onRange)
         }
     }
     return downloadMessageOriginal(
@@ -166,6 +216,8 @@ internal suspend fun AndroidTdlibController.downloadOriginalResolved(
         expectedRemoteFileId = expectedRemoteFileId,
         expectedRemoteUniqueId = expectedRemoteUniqueId,
         onProgress = onProgress,
+        range = range,
+        onRange = onRange,
     )
 }
 
@@ -182,6 +234,8 @@ internal suspend fun AndroidTdlibController.downloadOriginalByRemoteIdResolved(
     expectedRemoteUniqueId: String? = null,
     expectedItemId: String? = null,
     onProgress: ((Float) -> Unit)? = null,
+    range: TdlibRangeRequest? = null,
+    onRange: TdlibRangeCallback? = null,
 ): String? {
     require(isDownloadableRemoteId(remoteFileId)) {
         "A non-URL TDLib remote.id is required for this download."
@@ -238,6 +292,8 @@ internal suspend fun AndroidTdlibController.downloadOriginalByRemoteIdResolved(
             expectedRemoteFileId = remoteFileId,
             expectedRemoteUniqueId = uniqueId,
             onProgress = onProgress,
+            range = range,
+            onRange = onRange,
         )
     }
     return downloadRemoteFileResolved(
@@ -248,6 +304,8 @@ internal suspend fun AndroidTdlibController.downloadOriginalByRemoteIdResolved(
         // legacy/no-channel rows and must not apply an ambiguous gallery update.
         updateGallery = false,
         onProgress = onProgress,
+        range = range,
+        onRange = onRange,
     )
 }
 
@@ -256,6 +314,8 @@ internal suspend fun AndroidTdlibController.downloadOriginalByRemoteIdResolved(
 internal suspend fun AndroidTdlibController.downloadLegacyUniqueOriginalResolved(
     item: MediaItem,
     onProgress: ((Float) -> Unit)? = null,
+    range: TdlibRangeRequest? = null,
+    onRange: TdlibRangeCallback? = null,
 ): String? {
     val remoteUniqueId = item.remoteUniqueId
     if (!isValidRemoteUniqueId(remoteUniqueId)) return null
@@ -269,6 +329,8 @@ internal suspend fun AndroidTdlibController.downloadLegacyUniqueOriginalResolved
         // durable backfill when a persistent channel message is available.
         updateGallery = false,
         onProgress = onProgress,
+        range = range,
+        onRange = onRange,
     )
 }
 
@@ -277,6 +339,8 @@ internal suspend fun AndroidTdlibController.downloadLegacyUniqueOriginalResolved
 internal suspend fun AndroidTdlibController.downloadPortableOriginalResolved(
     item: MediaItem,
     onProgress: ((Float) -> Unit)? = null,
+    range: TdlibRangeRequest? = null,
+    onRange: TdlibRangeCallback? = null,
 ): String? {
     val remoteUniqueId = item.remoteUniqueId.takeIf { it.isNotEmpty() }?.also {
         require(isValidRemoteUniqueId(it)) { "The portable remote unique ID is malformed." }
@@ -296,6 +360,8 @@ internal suspend fun AndroidTdlibController.downloadPortableOriginalResolved(
         expectedItemId = item.id,
         updateGallery = false,
         onProgress = onProgress,
+        range = range,
+        onRange = onRange,
     )
 }
 
@@ -350,6 +416,8 @@ internal suspend fun AndroidTdlibController.downloadRemoteFileResolved(
     expectedItemId: String?,
     updateGallery: Boolean,
     onProgress: ((Float) -> Unit)? = null,
+    range: TdlibRangeRequest? = null,
+    onRange: TdlibRangeCallback? = null,
 ): String? {
     require(isDownloadableRemoteId(remoteFileId)) {
         "A non-URL TDLib remote.id is required for this download."
@@ -428,6 +496,8 @@ internal suspend fun AndroidTdlibController.downloadRemoteFileResolved(
         expectedRemoteUniqueId = actualRemoteUniqueId,
         expectedItemId = expectedItemId,
         onProgress = onProgress,
+        range = range,
+        onRange = onRange,
     )
 }
 
@@ -578,6 +648,8 @@ internal suspend fun AndroidTdlibController.downloadMessageOriginal(
     expectedRemoteFileId: String? = null,
     expectedRemoteUniqueId: String? = null,
     onProgress: ((Float) -> Unit)? = null,
+    range: TdlibRangeRequest? = null,
+    onRange: TdlibRangeCallback? = null,
 ): String? {
     val id = requireClient()
     val refreshed = refreshMessageForDownload(
@@ -604,6 +676,8 @@ internal suspend fun AndroidTdlibController.downloadMessageOriginal(
         expectedRemoteUniqueId = remoteUniqueId,
         expectedItemId = refreshed.id,
         onProgress = onProgress,
+        range = range,
+        onRange = onRange,
     )
 }
 
@@ -862,6 +936,8 @@ internal suspend fun AndroidTdlibController.downloadFileById(
     priority: Int = 1,
     expectedRequestId: Long? = null,
     onProgress: ((Float) -> Unit)? = null,
+    range: TdlibRangeRequest? = null,
+    onRange: TdlibRangeCallback? = null,
 ): String? {
     if (fileId <= 0) return null
     if (expectedItemId?.let { cacheCleanupMediaIds.containsKey(it) } == true ||
@@ -904,6 +980,10 @@ internal suspend fun AndroidTdlibController.downloadFileById(
                 "The native file ID already has an active download request."
             }
             activeDownloadRequests[fileId] = ownedRequestId
+            if (range != null) {
+                activeDownloadRangeRequests[fileId] = ownedRequestId
+                activeDownloadRangeSpecs[ownedRequestId] = range
+            }
             activeDownloadFileIds[ownedRequestId] = fileId
             expectedItemId?.let { activeDownloadMedia[ownedRequestId] = it }
             downloadRequested[fileId] = true
@@ -930,8 +1010,8 @@ internal suspend fun AndroidTdlibController.downloadFileById(
                     .put("@type", "downloadFile")
                     .put("file_id", fileId)
                     .put("priority", priority)
-                    .put("offset", 0L)
-                    .put("limit", 0L)
+                    .put("offset", range?.offset ?: 0L)
+                    .put("limit", range?.limit ?: 0L)
                     .put("synchronous", true),
                 sendRequest = sendRequest,
             )
@@ -970,7 +1050,7 @@ internal suspend fun AndroidTdlibController.downloadFileById(
                 "The downloaded file has a different remote.id without stable identity verification.",
             )
         }
-        if (updateGallery) {
+        if (updateGallery && range == null) {
             require(
                 isPersistentRemoteFileIdentity(
                     fileId,
@@ -992,6 +1072,40 @@ internal suspend fun AndroidTdlibController.downloadFileById(
         }
         val local = file.optJSONObject("local") ?: return null
         val path = local.optString("path", "").orEmpty()
+        if (range != null) {
+            val localFile = File(path)
+            val completed = local.optBoolean("is_downloading_completed", false)
+            // expected_size is approximate; only exact size or a completed local file
+            // length may be used for EOF clamping and range validation.
+            val reportedSize = file.optLong("size", 0L)
+            val readyRange = resolveTdlibFileRange(
+                path = path,
+                requestedOffset = range.offset,
+                requestedLimit = range.limit,
+                downloadOffset = local.optLong("download_offset", 0L),
+                downloadedPrefixSize = local.optLong("downloaded_prefix_size", 0L),
+                reportedSize = reportedSize,
+                localFileLength = localFile.length(),
+                completed = completed,
+            )
+            if (readyRange != null) {
+                val reachedKnownEof = readyRange.fileSize > 0L &&
+                    readyRange.offset >= readyRange.fileSize - readyRange.readyBytes
+                reportDownloadProgress(
+                    onProgress,
+                    normalizedDownloadProgress(
+                        downloadedBytes = readyRange.readyBytes,
+                        totalBytes = range.limit,
+                        completed = readyRange.readyBytes >= range.limit || reachedKnownEof,
+                    ),
+                )
+                onRange?.invoke(readyRange)
+            } else {
+                reportDownloadProgress(onProgress, 0f)
+            }
+            // A partial range is never returned as a complete gallery original.
+            return null
+        }
         val result = path.takeIf {
             local.optBoolean("is_downloading_completed", false) == true &&
                 File(it).isFile && File(it).length() > 0L
@@ -1202,6 +1316,13 @@ internal fun AndroidTdlibController.clearDownloadRequest(fileId: Int, requestId:
         if (fileId != currentFileId && originalOwner == requestId) {
             activeDownloadRequests.remove(fileId, requestId)
         }
+        if (activeDownloadRangeRequests[currentFileId] == requestId) {
+            activeDownloadRangeRequests.remove(currentFileId, requestId)
+        }
+        if (fileId != currentFileId && activeDownloadRangeRequests[fileId] == requestId) {
+            activeDownloadRangeRequests.remove(fileId, requestId)
+        }
+        activeDownloadRangeSpecs.remove(requestId)
         activeDownloadMedia.remove(requestId)
         activeDownloadFileIds.remove(requestId)
 
@@ -1396,6 +1517,8 @@ internal fun AndroidTdlibController.resetDownloadWorkers(preserveVisible: Boolea
         cancelRequestedDownloadRequests.clear()
         downloadCancellations.clear()
         activeDownloadRequests.clear()
+        activeDownloadRangeRequests.clear()
+        activeDownloadRangeSpecs.clear()
         activeDownloadMedia.clear()
         activeDownloadFileIds.clear()
         downloadRequested.clear()
@@ -1910,15 +2033,38 @@ internal suspend fun AndroidTdlibController.applyFile(
     val path = local.optString("path", "").takeIf { it.isNotEmpty() }
     val completed = local.optBoolean("is_downloading_completed", false)
     val active = local.optBoolean("is_downloading_active", false)
+    val downloadOffset = local.optLong("download_offset", 0L)
     val progressMediaId = fullItem?.id
-    if (progressMediaId != null) {
-        val requestId = synchronized(downloadStateLock) {
-            activeDownloadFileIds.entries.firstOrNull { (candidateRequestId, candidateFileId) ->
-                candidateFileId == fileId &&
-                    activeDownloadRequests[fileId] == candidateRequestId &&
-                    activeDownloadMedia[candidateRequestId] == progressMediaId
-            }?.key
+    val requestId = synchronized(downloadStateLock) {
+        activeDownloadFileIds.entries.firstOrNull { (candidateRequestId, candidateFileId) ->
+            candidateFileId == fileId &&
+                activeDownloadRequests[fileId] == candidateRequestId &&
+                (progressMediaId == null || activeDownloadMedia[candidateRequestId] == progressMediaId)
+        }?.key
+    }
+    val range = requestId?.let { activeDownloadRangeSpecs[it] }
+    if (range != null && requestId != null) {
+        val callback = downloadProgressCallbacks[requestId]
+        if (callback != null) {
+            val availableEnd = saturatedAdd(downloadOffset, local.optLong("downloaded_prefix_size", 0L))
+            val downloadedBytes = if (downloadOffset <= range.offset) {
+                (availableEnd - range.offset).coerceIn(0L, range.limit)
+            } else {
+                0L
+            }
+            val fileSize = file.optLong("size", 0L).takeIf { it > 0L }
+            val totalBytes = if (fileSize > 0L) {
+                minOf(range.limit, (fileSize - range.offset).coerceAtLeast(0L))
+            } else {
+                range.limit
+            }
+            val rangeCompleted = completed || totalBytes > 0L && downloadedBytes >= totalBytes
+            reportDownloadProgress(
+                callback,
+                normalizedDownloadProgress(downloadedBytes, totalBytes, rangeCompleted),
+            )
         }
+    } else if (progressMediaId != null) {
         val callback = requestId?.let { downloadProgressCallbacks[it] }
         if (callback != null) {
             val totalBytes = file.optLong("size", 0L).takeIf { it > 0L }
@@ -1932,6 +2078,11 @@ internal suspend fun AndroidTdlibController.applyFile(
             // The next file update or the final response can report progress again.
             reportDownloadProgress(callback, progress)
         }
+    }
+    if (!completed && (activeDownloadRangeRequests[fileId] != null || downloadOffset != 0L)) {
+        // A sparse range is not a complete gallery original. Do not let its updateFile
+        // events overwrite the row's path or download state.
+        return false
     }
     if (completed && (path == null || !File(path).isFile || File(path).length() <= 0L)) {
         // A late completion update must not resurrect a path after cache cleanup deleted it.
