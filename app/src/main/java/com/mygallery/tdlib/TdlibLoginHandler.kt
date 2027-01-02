@@ -66,6 +66,13 @@ internal fun AndroidTdlibController.handleAuthorization(authorization: JSONObjec
 
     val preserveError = mutableState.value.status == TdlibStatus.ERROR &&
         !logoutInProgress.get()
+    val codeLength = if (type == "authorizationStateWaitCode" ||
+        type == "authorizationStateWaitEmailCode"
+    ) {
+        authorization.optInt("code_length", 0).takeIf { it > 0 }
+    } else {
+        null
+    }
     val status = when (type) {
         "authorizationStateWaitPhoneNumber" -> TdlibStatus.WAITING_FOR_PHONE_NUMBER
         "authorizationStateWaitCode", "authorizationStateWaitEmailCode" ->
@@ -81,6 +88,7 @@ internal fun AndroidTdlibController.handleAuthorization(authorization: JSONObjec
         mutableState.value = TdlibState(
             status = status,
             authorizationState = type.ifEmpty { null },
+            codeLength = codeLength,
         )
     }
 

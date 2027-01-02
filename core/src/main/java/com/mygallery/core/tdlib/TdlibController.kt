@@ -26,6 +26,8 @@ data class TdlibState(
     val status: TdlibStatus = TdlibStatus.IDLE,
     val authorizationState: String? = null,
     val message: String? = null,
+    /** Positive when TDLib supplied authorizationStateWaitCode.code_length. */
+    val codeLength: Int? = null,
 )
 
 /** The independently downloadable sources needed by one visible grid tile. */
