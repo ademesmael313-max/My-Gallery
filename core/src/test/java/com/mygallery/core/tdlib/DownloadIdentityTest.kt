@@ -113,6 +113,40 @@ class DownloadIdentityTest {
     }
 
     @Test
+    fun `remote id changes during a download require the same native file and unique id`() {
+        assertTrue(
+            isVerifiedRemoteIdRotationForNativeFile(
+                requestedNativeFileId = 7,
+                downloadedNativeFileId = 7,
+                cachedRemoteFileId = "remote-old",
+                cachedRemoteUniqueId = "unique-7",
+                observedRemoteFileId = "remote-new",
+                observedRemoteUniqueId = "unique-7",
+            ),
+        )
+        assertFalse(
+            isVerifiedRemoteIdRotationForNativeFile(
+                requestedNativeFileId = 7,
+                downloadedNativeFileId = 8,
+                cachedRemoteFileId = "remote-old",
+                cachedRemoteUniqueId = "unique-7",
+                observedRemoteFileId = "remote-new",
+                observedRemoteUniqueId = "unique-7",
+            ),
+        )
+        assertFalse(
+            isVerifiedRemoteIdRotationForNativeFile(
+                requestedNativeFileId = 7,
+                downloadedNativeFileId = 7,
+                cachedRemoteFileId = "remote-old",
+                cachedRemoteUniqueId = "unique-7",
+                observedRemoteFileId = "remote-new",
+                observedRemoteUniqueId = "unique-other",
+            ),
+        )
+    }
+
+    @Test
     fun `rotated identities cannot make full and thumbnail rows ambiguous`() {
         validateFileIdentityMatches("row-a", "row-a", "row-a")
         val collision = runCatching {

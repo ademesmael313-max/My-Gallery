@@ -98,10 +98,11 @@ unknown rather than permission to guess: incomplete gallery evidence is protecte
 is not downloadable until a later verified refresh supplies the identity. Sync resolves a missing
 native ID through `getRemoteFile` using a non-URL `remote.id`, and verifies both returned remote
 fields before writing. Downloads refresh the exact channel message and check the expected
-`unique_id`. A changed nonblank `remote.id` is accepted only for the same gallery row/chat/message
-with the same valid stable `unique_id`; the pre-request row snapshot must still match, and all
-full/thumbnail, native, remote, and unique-ID collision checks must pass. Otherwise the cached row
-remains unchanged and the operation fails closed. Sync, file-resolution, and reconciliation writes
+`unique_id`. A changed nonblank `remote.id` is accepted when the same native file ID and stable
+`unique_id` are verified, or when the exact pre-request gallery row/chat/message snapshot still
+matches with the same stable `unique_id`; all full/thumbnail, native, remote, and unique-ID
+collision checks must pass. Otherwise the cached row remains unchanged and the operation fails
+closed. Sync, file-resolution, and reconciliation writes
 also require complete identities: if TDLib omits metadata that cannot be resolved, the cached row
 remains unchanged instead of being overwritten with an incomplete snapshot. Saved Messages archive,
 backup, and portable-restore verification retain their separate exact identity and byte checks.

@@ -45,6 +45,25 @@ fun isVerifiedRemoteIdRotation(
     isValidRemoteUniqueId(cachedRemoteUniqueId) &&
     isExpectedRemoteUniqueFile(observedRemoteUniqueId, cachedRemoteUniqueId)
 
+/**
+ * Verifies a remote.id rotation for the same native download. TDLib can reuse a RemoteFile.id
+ * while retaining the stable unique_id; the native ID must still be the one requested, and the
+ * caller must separately verify the gallery row and all identity collisions.
+ */
+fun isVerifiedRemoteIdRotationForNativeFile(
+    requestedNativeFileId: Int,
+    downloadedNativeFileId: Int,
+    cachedRemoteFileId: String,
+    cachedRemoteUniqueId: String,
+    observedRemoteFileId: String,
+    observedRemoteUniqueId: String,
+): Boolean = requestedNativeFileId > 0 && downloadedNativeFileId == requestedNativeFileId &&
+    cachedRemoteFileId.isNotEmpty() && observedRemoteFileId.isNotEmpty() &&
+    cachedRemoteFileId != observedRemoteFileId &&
+    isValidRemoteId(cachedRemoteFileId) && isValidRemoteId(observedRemoteFileId) &&
+    isValidRemoteUniqueId(cachedRemoteUniqueId) &&
+    isExpectedRemoteUniqueFile(observedRemoteUniqueId, cachedRemoteUniqueId)
+
 /** Verifies both parts of a TDLib RemoteFile response. */
 fun isExpectedRemoteFile(
     actualRemoteId: String,

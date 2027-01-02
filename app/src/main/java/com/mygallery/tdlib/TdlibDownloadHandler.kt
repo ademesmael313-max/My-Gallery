@@ -12,6 +12,7 @@ import com.mygallery.core.tdlib.isPersistentRemoteFileIdentity
 import com.mygallery.core.tdlib.isValidRemoteId
 import com.mygallery.core.tdlib.isValidRemoteUniqueId
 import com.mygallery.core.tdlib.isVerifiedRemoteIdRotation
+import com.mygallery.core.tdlib.isVerifiedRemoteIdRotationForNativeFile
 import com.mygallery.core.tdlib.VisibleMediaDownload
 import com.mygallery.core.tdlib.fullDownloadPriority
 import com.mygallery.core.tdlib.isPersistentTdlibMessageId
@@ -40,15 +41,28 @@ import java.util.concurrent.TimeUnit
 
 private const val GALLERY_DOWNLOAD_LOG_TAG = "GalleryDownload"
 
-/** Log only a safe category; TDLib messages can contain links, credentials, or file identifiers. */
-private fun logGalleryDownloadFailure(error: Throwable) {
+/**
+ * Build a safe log message without TDLib exception messages or stack contents. Links,
+ * credentials, and file identifiers must not be written to the gallery download log.
+ */
+internal fun galleryDownloadFailureMessage(error: Throwable): String {
     val exceptionName = error.javaClass.simpleName.ifEmpty { "error" }
     val category = when (error) {
         is LinkageError -> "native-linkage:$exceptionName"
         is TdlibRequestException -> "tdlib-request:${error.code}"
         else -> "download-refresh:$exceptionName"
     }
-    Log.w(GALLERY_DOWNLOAD_LOG_TAG, "Caught $category; cached gallery data was retained.")
+    val fallbackLocation = Throwable().stackTrace
+    val location = error.stackTrace.firstOrNull()
+        ?: fallbackLocation.getOrNull(2)
+        ?: fallbackLocation.getOrNull(1)
+    val functionName = location?.methodName ?: "unknown"
+    val lineNumber = location?.lineNumber ?: -1
+    return "Caught $category at $functionName:$lineNumber; cached gallery data was retained."
+}
+
+private fun logGalleryDownloadFailure(error: Throwable) {
+    Log.w(GALLERY_DOWNLOAD_LOG_TAG, galleryDownloadFailureMessage(error))
 }
 
 /** The v1 numeric value is not proof of a RemoteFile.unique_id or a download target. */
@@ -572,17 +586,22 @@ internal suspend fun AndroidTdlibController.refreshMessageForDownload(
         cachedRemoteId: String,
         cachedUniqueId: String,
         actualUniqueId: String,
+        cachedNativeId: Int,
+        actualNativeId: Int,
     ): Boolean {
         if (expectedRemoteId == null || isExpectedRemoteFile(actualRemoteId, expectedRemoteId)) {
             return true
         }
-        return expectedRemoteId == cachedRemoteId && isVerifiedRemoteIdRotation(
-            cachedRemoteId,
-            cachedUniqueId,
-            actualRemoteId,
-            actualUniqueId,
-            exactExpectedRow,
-        )
+        val nativeIdentityVerified = exactExpectedRow && cachedNativeId > 0 &&
+            cachedNativeId == actualNativeId && cachedUniqueId == actualUniqueId
+        return (nativeIdentityVerified || expectedRemoteId == cachedRemoteId) &&
+            isVerifiedRemoteIdRotation(
+                cachedRemoteId,
+                cachedUniqueId,
+                actualRemoteId,
+                actualUniqueId,
+                exactExpectedRow,
+            )
     }
     // Each variant is checked independently: documents may legitimately have no thumbnail.
     require(
@@ -592,6 +611,8 @@ internal suspend fun AndroidTdlibController.refreshMessageForDownload(
             expectedRow?.remoteFileId.orEmpty(),
             expectedRow?.remoteUniqueId.orEmpty(),
             resolved.remoteUniqueId,
+            expectedRow?.tdlibFileId ?: 0,
+            resolved.tdlibFileId,
         ) && (expectedRemoteUniqueId == null ||
             isExpectedRemoteUniqueFile(resolved.remoteUniqueId, expectedRemoteUniqueId)),
     ) { "The photo's remote identity changed without stable row verification." }
@@ -602,6 +623,8 @@ internal suspend fun AndroidTdlibController.refreshMessageForDownload(
             expectedRow?.thumbnailRemoteFileId.orEmpty(),
             expectedRow?.thumbnailRemoteUniqueId.orEmpty(),
             resolved.thumbnailRemoteUniqueId,
+            expectedRow?.thumbnailFileId ?: 0,
+            resolved.thumbnailFileId,
         ) && (expectedThumbnailRemoteUniqueId == null ||
             isExpectedRemoteUniqueFile(
                 resolved.thumbnailRemoteUniqueId,
@@ -670,8 +693,9 @@ internal suspend fun AndroidTdlibController.resolveGalleryIdentity(id: Int, item
 
 /**
  * getFile can fill missing remote fields when TDLib supplied a native ID. getRemoteFile is
- * used only for a real remote.id; unique_id is never passed to that resolver. Every known
- * field must agree, while blank fields may be filled by the verified response.
+ * used only for a real remote.id; unique_id is never passed to that resolver. Known native and
+ * unique IDs must agree. A remote.id may rotate only for the same native file and stable unique_id;
+ * blank fields may be filled by the verified response.
  */
 
 internal suspend fun AndroidTdlibController.resolveFileIdentity(
@@ -731,8 +755,17 @@ internal suspend fun AndroidTdlibController.resolveFileIdentity(
         "TDLib returned a malformed remote unique ID."
     }
     if (remoteFileId.isNotBlank()) {
-        require(isExpectedRemoteFile(actualRemoteFileId, remoteFileId)) {
-            "TDLib resolved a different remote file ID."
+        val remoteIdMatches = isExpectedRemoteFile(actualRemoteFileId, remoteFileId) ||
+            isVerifiedRemoteIdRotationForNativeFile(
+                requestedNativeFileId = nativeFileId,
+                downloadedNativeFileId = resolvedNativeFileId,
+                cachedRemoteFileId = remoteFileId,
+                cachedRemoteUniqueId = remoteUniqueId,
+                observedRemoteFileId = actualRemoteFileId,
+                observedRemoteUniqueId = actualRemoteUniqueId,
+            )
+        require(remoteIdMatches) {
+            "TDLib resolved a different remote file ID without stable identity verification."
         }
     }
     if (remoteUniqueId.isNotBlank()) {
@@ -829,17 +862,32 @@ internal suspend fun AndroidTdlibController.downloadFileById(
                 .put("synchronous", true),
             sendRequest = sendRequest,
         )
-        if (file.optInt("id", 0) != fileId) {
+        val downloadedFileId = file.optInt("id", 0)
+        if (downloadedFileId != fileId) {
             throw IllegalStateException("TDLib returned a different file than requested.")
         }
         val remote = file.optJSONObject("remote")
         val actualRemoteFileId = remote?.optString("id", "").orEmpty()
         val actualRemoteUniqueId = remote?.optString("unique_id", "").orEmpty()
-        if (!isExpectedRemoteFile(actualRemoteFileId, expectedRemoteFileId)) {
-            throw IllegalStateException("The downloaded file has a different remote.id.")
-        }
         if (!isExpectedRemoteUniqueFile(actualRemoteUniqueId, expectedRemoteUniqueId)) {
             throw IllegalStateException("The downloaded file has a different remote unique ID.")
+        }
+        if (!isDownloadableRemoteId(actualRemoteFileId)) {
+            throw IllegalStateException("The downloaded file is not a supported download target.")
+        }
+        val remoteIdMatches = isExpectedRemoteFile(actualRemoteFileId, expectedRemoteFileId) ||
+            isVerifiedRemoteIdRotationForNativeFile(
+                requestedNativeFileId = fileId,
+                downloadedNativeFileId = downloadedFileId,
+                cachedRemoteFileId = expectedRemoteFileId,
+                cachedRemoteUniqueId = expectedRemoteUniqueId,
+                observedRemoteFileId = actualRemoteFileId,
+                observedRemoteUniqueId = actualRemoteUniqueId,
+            )
+        if (!remoteIdMatches) {
+            throw IllegalStateException(
+                "The downloaded file has a different remote.id without stable identity verification.",
+            )
         }
         if (updateGallery) {
             require(
@@ -1559,8 +1607,17 @@ internal fun AndroidTdlibController.selectIdentityMatch(
             uniqueId(item) == expectedUniqueId
     }
 
-    fun verifiedRotation(item: MediaItemEntity): Boolean =
-        (expectedCachedRemoteFileId == null || expectedCachedRemoteFileId == remoteFileId ||
+    fun verifiedRotation(item: MediaItemEntity): Boolean {
+        val nativeRotationVerified = isVerifiedRemoteIdRotationForNativeFile(
+            requestedNativeFileId = nativeId(item),
+            downloadedNativeFileId = fileId,
+            cachedRemoteFileId = remoteId(item),
+            cachedRemoteUniqueId = uniqueId(item),
+            observedRemoteFileId = remoteFileId,
+            observedRemoteUniqueId = remoteUniqueId,
+        )
+        if (nativeRotationVerified) return true
+        return (expectedCachedRemoteFileId == null || expectedCachedRemoteFileId == remoteFileId ||
             expectedCachedRemoteFileId == remoteId(item)) &&
             isVerifiedRemoteIdRotation(
                 remoteId(item),
@@ -1569,6 +1626,7 @@ internal fun AndroidTdlibController.selectIdentityMatch(
                 remoteUniqueId,
                 exactExpectedRow(item),
             )
+    }
 
     val nativeMatches = if (fileId > 0) {
         // Local rows participate in collision detection even though they are not update targets.
@@ -1637,13 +1695,9 @@ internal suspend fun AndroidTdlibController.applyFile(
         null
     }
     if (expectedItemId != null && expectedItem == null) return false
-    if (expectedRemoteFileId != null &&
-        !isExpectedRemoteFile(remoteFileId, expectedRemoteFileId) &&
-        expectedItem?.let {
-            it.remoteFileId == expectedRemoteFileId ||
-                it.thumbnailRemoteFileId == expectedRemoteFileId
-        } != true
-    ) return false
+    // A remote.id rotation is checked after the native ID, stable unique_id, expected row, and
+    // collision lookups below. Rejecting it here would discard a valid download before those
+    // checks can reconcile and persist the new remote.id.
     if (expectedRemoteUniqueId != null &&
         !isExpectedRemoteUniqueFile(remoteUniqueId, expectedRemoteUniqueId)
     ) return false
@@ -1712,23 +1766,34 @@ internal suspend fun AndroidTdlibController.applyFile(
     val thumbnailItem = thumbnailMatch
     if (fullItem == null && thumbnailItem == null) return false
     fun verifiedRotation(item: MediaItemEntity, thumbnail: Boolean): Boolean {
-        val expected = expectedItem ?: return false
         val cachedRemoteId = if (thumbnail) item.thumbnailRemoteFileId else item.remoteFileId
         val cachedUniqueId = if (thumbnail) item.thumbnailRemoteUniqueId else item.remoteUniqueId
-        val expectedRemoteId = if (thumbnail) {
-            expected.thumbnailRemoteFileId
-        } else {
-            expected.remoteFileId
-        }
-        val expectedUniqueId = if (thumbnail) {
-            expected.thumbnailRemoteUniqueId
-        } else {
-            expected.remoteUniqueId
-        }
-        val exactRow = expected.id == item.id && expected.chatId == item.chatId &&
-            expected.messageId == item.messageId && item.chatId != 0L &&
-            isPersistentTdlibMessageId(item.messageId) && cachedRemoteId == expectedRemoteId &&
-            cachedUniqueId == expectedUniqueId
+        val cachedNativeId = if (thumbnail) item.thumbnailFileId else item.tdlibFileId
+        val nativeRotationVerified = isVerifiedRemoteIdRotationForNativeFile(
+            requestedNativeFileId = cachedNativeId,
+            downloadedNativeFileId = fileId,
+            cachedRemoteFileId = cachedRemoteId,
+            cachedRemoteUniqueId = cachedUniqueId,
+            observedRemoteFileId = remoteFileId,
+            observedRemoteUniqueId = remoteUniqueId,
+        )
+        if (nativeRotationVerified) return true
+        val exactRow = expectedItem?.let { expected ->
+            val expectedRemoteId = if (thumbnail) {
+                expected.thumbnailRemoteFileId
+            } else {
+                expected.remoteFileId
+            }
+            val expectedUniqueId = if (thumbnail) {
+                expected.thumbnailRemoteUniqueId
+            } else {
+                expected.remoteUniqueId
+            }
+            expected.id == item.id && expected.chatId == item.chatId &&
+                expected.messageId == item.messageId && item.chatId != 0L &&
+                isPersistentTdlibMessageId(item.messageId) && cachedRemoteId == expectedRemoteId &&
+                cachedUniqueId == expectedUniqueId
+        } == true
         return (expectedRemoteFileId == null || expectedRemoteFileId == remoteFileId ||
             expectedRemoteFileId == cachedRemoteId) &&
             isVerifiedRemoteIdRotation(
