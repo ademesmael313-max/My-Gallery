@@ -48,6 +48,9 @@
     <string name="offline_title">You’re offline</string>
     <string name="offline_message">Showing photos saved on this device.</string>
     <string name="detail_title">Photo</string>
+    <string name="add_to_favorites">Add to favorites</string>
+    <string name="remove_from_favorites">Remove from favorites</string>
+    <string name="favorite_save_error">Couldn’t save favorite. Your previous choice was restored.</string>
     <string name="back">Back</string>
     <string name="detail_not_found_title">Photo not found</string>
     <string name="detail_not_found_message">This photo is not in the local index.</string>
