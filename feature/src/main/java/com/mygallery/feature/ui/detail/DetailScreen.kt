@@ -2,6 +2,7 @@
 
 package com.mygallery.feature.ui.detail
 
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.MediaKind
 import com.mygallery.core.domain.isTimeCapsuleHidden
 import com.mygallery.core.viewer.clamp01
 import com.mygallery.core.viewer.viewerWindow
@@ -80,6 +82,8 @@ fun DetailScreen(
     ambientMode: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val videoActionMessage by viewModel.videoActionMessage.collectAsStateWithLifecycle()
+    val activity = LocalActivity.current
     val animationsEnabled = rememberAnimationsEnabled()
     val dismissState = remember { ViewerDismissState() }
     val scope = rememberCoroutineScope()
@@ -174,6 +178,7 @@ fun DetailScreen(
         }
     }
     val currentItem = seededItem ?: viewerItems.firstOrNull { it.id == mediaId }
+    val videoItem = currentItem?.takeIf { it.kind == MediaKind.VIDEO && !it.isPlaceholder }
     LaunchedEffect(currentItem) {
         onCurrentItemChanged(currentItem)
     }
@@ -189,7 +194,9 @@ fun DetailScreen(
         titleItem?.let { item ->
             val title = item.caption.ifBlank { item.fileName }
             if (title.isBlank()) photoDateLabel(item) else "$title  •  ${photoDateLabel(item)}"
-        } ?: stringResource(R.string.detail_title)
+        } ?: stringResource(
+            if (titleItem?.kind == MediaKind.VIDEO) R.string.detail_video_title else R.string.detail_title,
+        )
     }
 
     val requestBack: (Boolean) -> Unit = { sharedElement ->
@@ -299,6 +306,18 @@ fun DetailScreen(
                         title = stringResource(R.string.detail_not_found_title),
                         message = stringResource(R.string.detail_not_found_message),
                     )
+                    videoItem != null -> videoItem.let { item ->
+                        VideoPlayer(
+                            item = item,
+                            interactive = downloadsEnabled && !ambientMode && !infoVisible,
+                            download = viewModel::downloadVideo,
+                            cancelDownload = viewModel::cancelVideoDownload,
+                            onDismiss = requestBack,
+                            onShowInfo = { infoVisible = true },
+                            onShare = { activity?.let { viewModel.shareVideo(item, it) } },
+                            onSave = { viewModel.saveVideo(item) },
+                        )
+                    }
                     else -> PhotoViewer(
                         mediaId = mediaId,
                         stateItem = currentItem,
@@ -376,8 +395,9 @@ fun DetailScreen(
                         if (!ambientMode) {
                             onEdit?.let { editCallback ->
                                 IconButton(
-                                    enabled = currentItem != null && !currentItem.isPlaceholder &&
-                                        downloadsEnabled,
+                                    enabled = currentItem != null &&
+                                        currentItem.kind == MediaKind.PHOTO &&
+                                        !currentItem.isPlaceholder && downloadsEnabled,
                                     onClick = {
                                         infoVisible = false
                                         currentItem?.let(editCallback)
@@ -418,6 +438,16 @@ fun DetailScreen(
                             .padding(16.dp),
                     ) {
                         Text(stringResource(R.string.favorite_save_error))
+                    }
+                }
+
+                videoActionMessage?.let { message ->
+                    Snackbar(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(16.dp),
+                    ) {
+                        Text(message)
                     }
                 }
 

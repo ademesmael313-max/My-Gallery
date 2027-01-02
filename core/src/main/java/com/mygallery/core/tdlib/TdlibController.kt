@@ -160,6 +160,25 @@ interface TdlibController {
         else -> null
     }
 
+    /** Downloads a complete original while reporting a normalized 0..1 progress value. */
+    suspend fun downloadOriginalWithProgress(
+        item: MediaItem,
+        onProgress: (Float) -> Unit,
+    ): String? {
+        onProgress(0f)
+        val path = downloadOriginal(item)
+        onProgress(if (path == null) 0f else 1f)
+        return path
+    }
+
+    /**
+     * Cancels one active player download without waiting for the cache-cleanup mutex.
+     * Implementations must retain request ownership until native cancellation is confirmed.
+     */
+    fun cancelPlayerDownload(item: MediaItem) {
+        throw UnsupportedOperationException("Player download cancellation is not available.")
+    }
+
     /**
      * Cancels active work for one stable gallery row before its cache file is removed.
      * Implementations must not cancel a reused native ID without request ownership. The default

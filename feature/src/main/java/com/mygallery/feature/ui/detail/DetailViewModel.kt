@@ -1,16 +1,21 @@
 package com.mygallery.feature.ui.detail
 
+import android.app.Activity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.MediaKind
 import com.mygallery.core.domain.TimelineMetadata
+import com.mygallery.core.error.UserErrorMessage
 import com.mygallery.core.domain.isTimeCapsuleHidden
+import com.mygallery.core.domain.isVideoActionAllowed
 import com.mygallery.core.network.NetworkMonitor
 import com.mygallery.core.tdlib.TdlibController
 import com.mygallery.core.tdlib.VisibleMediaDownload
 import com.mygallery.core.timeline.toPlaceholderMedia
 import com.mygallery.core.viewer.viewerWindow
 import com.mygallery.data.repository.GalleryRepository
+import com.mygallery.feature.ui.library.MediaFileActions
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -82,8 +87,11 @@ class DetailViewModel @Inject constructor(
     private val repository: GalleryRepository,
     private val networkMonitor: NetworkMonitor,
     private val tdlibController: TdlibController,
+    private val fileActions: MediaFileActions,
 ) : ViewModel() {
     private val selectedMediaId = MutableStateFlow<String?>(null)
+    private val videoActionMessages = MutableStateFlow<String?>(null)
+    val videoActionMessage: StateFlow<String?> = videoActionMessages
     private val sequenceOverride = MutableStateFlow<List<String>>(emptyList())
     private val includeLocked = MutableStateFlow(false)
 
@@ -332,9 +340,60 @@ class DetailViewModel @Inject constructor(
 
     fun load(mediaId: String, sequence: List<String>? = null, includeLocked: Boolean = false) {
         favoriteSaveError.value = false
+        videoActionMessages.value = null
         this.includeLocked.value = includeLocked
         if (sequence != null) sequenceOverride.value = sequence
         if (selectedMediaId.value != mediaId) selectedMediaId.value = mediaId
+    }
+
+    suspend fun downloadVideo(
+        item: MediaItem,
+        onProgress: (Float) -> Unit,
+    ): String? {
+        requireActionableVideo(item)
+        return tdlibController.downloadOriginalWithProgress(item, onProgress)
+    }
+
+    fun cancelVideoDownload(item: MediaItem) {
+        tdlibController.cancelPlayerDownload(item)
+    }
+
+    fun shareVideo(item: MediaItem, activity: Activity) = runVideoAction {
+        requireActionableVideo(item)
+        fileActions.shareVideo(item, activity)
+    }
+
+    fun saveVideo(item: MediaItem) = runVideoAction {
+        requireActionableVideo(item)
+        fileActions.saveVideo(item)
+        videoActionMessages.value = "Video saved to Movies/MyGallery."
+    }
+
+    private fun requireActionableVideo(item: MediaItem) {
+        require(item.kind == MediaKind.VIDEO) { "Only Telegram videos can use this action." }
+        require(isVideoActionAllowed(item)) {
+            "This video is not available for download or sharing."
+        }
+        val access = itemAccessIds.value
+        require(access == null || item.id !in access.locked && item.id !in access.trashed &&
+            item.id !in access.capsules
+        ) { "This video is not available for download or sharing." }
+    }
+
+    private fun runVideoAction(block: suspend () -> Unit) {
+        videoActionMessages.value = null
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                videoActionMessages.value = UserErrorMessage.from(
+                    error,
+                    "The video action could not be completed.",
+                )
+            }
+        }
     }
 
     fun setVisibleItems(items: List<MediaItem>) {

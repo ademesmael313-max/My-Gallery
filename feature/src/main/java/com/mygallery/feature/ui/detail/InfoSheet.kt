@@ -41,6 +41,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.MediaKind
+import com.mygallery.core.domain.formatVideoDuration
 import com.mygallery.feature.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -138,7 +140,11 @@ fun InfoSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = stringResource(R.string.info_title),
+                        text = if (item?.kind == MediaKind.VIDEO) {
+                            stringResource(R.string.info_video_title)
+                        } else {
+                            stringResource(R.string.info_title)
+                        },
                         style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier.weight(1f),
                     )
@@ -178,6 +184,12 @@ fun InfoSheet(
                             item.height,
                         ),
                     )
+                    if (item.kind == MediaKind.VIDEO) {
+                        InfoRow(
+                            label = stringResource(R.string.info_duration),
+                            value = formatVideoDuration(item.duration),
+                        )
+                    }
                     if (item.caption.isNotBlank()) {
                         Text(
                             text = stringResource(R.string.info_caption),
@@ -203,7 +215,7 @@ fun InfoSheet(
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(top = 4.dp),
                         )
-                    } else {
+                    } else if (item.kind != MediaKind.VIDEO) {
                         ExifRows(item = item)
                     }
                 }

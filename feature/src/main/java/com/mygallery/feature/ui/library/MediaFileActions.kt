@@ -12,6 +12,7 @@ import androidx.core.content.FileProvider
 import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.MediaKind
 import com.mygallery.core.domain.isTimeCapsuleHidden
+import com.mygallery.core.domain.isVideoActionAllowed
 import com.mygallery.core.tdlib.TdlibController
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -89,6 +90,97 @@ class MediaFileActions @Inject constructor(
         }
         for ((item, file) in prepared) {
             saveToPictures(file, item.fileName.ifBlank { "photo-${item.id}.jpg" }, item.mimeType)
+        }
+    }
+
+    /** Shares one video without changing the photo-only multi-selection contract. */
+    suspend fun shareVideo(item: MediaItem, activity: Activity) {
+        requireVideoAction(item)
+        val file = prepare(item)
+            ?: throw IllegalStateException("The video is not available on this device.")
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file,
+        )
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = item.mimeType.ifBlank { "video/*" }
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TEXT, item.caption)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        activity.startActivity(Intent.createChooser(intent, "Share video"))
+    }
+
+    /** Saves one video to Movies/MyGallery without changing photo download behavior. */
+    suspend fun saveVideo(item: MediaItem) {
+        requireVideoAction(item)
+        val file = prepare(item)
+            ?: throw IllegalStateException("The video is not available on this device.")
+        saveToVideos(
+            file = file,
+            displayName = item.fileName.ifBlank { "video-${item.id}.mp4" },
+            mimeType = item.mimeType.ifBlank { "video/mp4" },
+        )
+    }
+
+    private fun requireVideoAction(item: MediaItem) {
+        require(item.kind == MediaKind.VIDEO) { "This action requires a video." }
+        require(isVideoActionAllowed(item)) {
+            "This video is not available for sharing or saving."
+        }
+    }
+
+    private fun saveToVideos(file: File, displayName: String, mimeType: String) {
+        val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .let { if (it.isBlank() || it == "." || it == "..") "video.mp4" else it }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/MyGallery")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val destination = resolver.insert(collection, values)
+                ?: throw IllegalStateException("Android could not create a video download entry.")
+            try {
+                resolver.openOutputStream(destination, "w")?.use { output ->
+                    file.inputStream().use { input -> input.copyTo(output) }
+                } ?: throw IllegalStateException("Android could not open the video destination.")
+                values.clear()
+                values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                val updated = resolver.update(destination, values, null, null)
+                if (updated != 1) throw IllegalStateException("Android could not publish the video.")
+            } catch (error: Exception) {
+                resolver.delete(destination, null, null)
+                throw error
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val directory = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                "MyGallery",
+            )
+            if (!directory.mkdirs() && !directory.isDirectory) {
+                throw IllegalStateException("Android could not create the Movies/MyGallery folder.")
+            }
+            val destination = File(directory, safeName)
+            try {
+                file.inputStream().use { input ->
+                    FileOutputStream(destination).use { output -> input.copyTo(output) }
+                }
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(destination.absolutePath),
+                    arrayOf(mimeType),
+                    null,
+                )
+            } catch (error: Exception) {
+                destination.delete()
+                throw error
+            }
         }
     }
 
