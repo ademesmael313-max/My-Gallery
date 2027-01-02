@@ -59,6 +59,13 @@ object UserErrorMessage {
         "TDLib database encryption could not be initialized. Your existing data was not deleted.",
         "TDLib request failed. Your local data was not deleted.",
         "TDLib native request failed. Your local data was not deleted.",
+        "Channel sync could not be scheduled. Retry.",
+        "The secure database session could not be unlocked.",
+        "Too many requests. Try again later.",
+        "TDLib could not complete this request. Try again.",
+        "TDLib native sync failed. Cached photos remain available.",
+        "TDLib is not ready. Retry channel sync.",
+        "The channel join request was declined.",
     )
 
     fun from(error: Throwable, fallback: String): String = fromMessage(error.message, fallback)

@@ -62,6 +62,10 @@ data class ChannelSyncState(
     val indexedCount: Int = 0,
     val totalMessages: Int? = null,
     val message: String? = null,
+    /** Safe worker-state name for diagnostics; never a work ID or request payload. */
+    val workerState: String = "UNKNOWN",
+    /** Last application-authored error, safe to include in a user-initiated report. */
+    val lastError: String? = null,
 )
 
 /** Safe, application-authored guidance shared by backup denial paths. */

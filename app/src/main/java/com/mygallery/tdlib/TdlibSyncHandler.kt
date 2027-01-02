@@ -1,11 +1,12 @@
 package com.mygallery.tdlib
 
 import androidx.work.BackoffPolicy
-import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.await
 import com.mygallery.backup.ChannelSyncWorker
-import com.mygallery.core.tdlib.ChannelSyncState
+import com.mygallery.core.error.UserErrorMessage
 import com.mygallery.core.tdlib.ChannelSyncStatus
 import com.mygallery.core.tdlib.encodeRequestedCursors
 import com.mygallery.core.tdlib.isReconciliationCursorAmbiguous
@@ -47,17 +48,59 @@ internal fun AndroidTdlibController.syncChannelImpl() {
     syncScheduleJob = scope.launch {
         delay(750L)
         if (closeRequested.get() || logoutInProgress.get()) return@launch
-        val request = OneTimeWorkRequestBuilder<ChannelSyncWorker>()
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-            .build()
-        // APPEND ensures a change received during a running pass gets a later clean pass. Room
-        // cursors and the observed-message snapshot make either worker resumable after death.
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            CHANNEL_SYNC_WORK,
-            ExistingWorkPolicy.APPEND,
-            request,
-        )
+        try {
+            val request = OneTimeWorkRequestBuilder<ChannelSyncWorker>()
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .build()
+            mutableSyncState.value = mutableSyncState.value.copy(
+                status = ChannelSyncStatus.RESOLVING_CHANNEL,
+                indexedCount = mediaDao.count(),
+                message = "Channel sync queued…",
+                workerState = "ENQUEUED",
+            )
+            enqueueChannelSyncRequest(request)
+            logGallerySync("ENQUEUED")
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            reportChannelSyncError("Channel sync could not be scheduled. Retry.")
+            logGallerySync("FAILED", error)
+        } catch (error: LinkageError) {
+            reportChannelSyncError("Channel sync could not be scheduled. Retry.")
+            logGallerySync("FAILED", error)
+        }
     }
+}
+
+/** Completes only after WorkManager accepts the request, including asynchronous failures. */
+private suspend fun AndroidTdlibController.enqueueChannelSyncRequest(request: OneTimeWorkRequest) {
+    WorkManager.getInstance(context).enqueueUniqueWork(
+        CHANNEL_SYNC_WORK,
+        // Append to active work, but drop failed or cancelled prerequisites so a later request
+        // starts a fresh chain instead of inheriting the earlier failure.
+        CHANNEL_SYNC_EXISTING_WORK_POLICY,
+        request,
+    ).await()
+}
+
+internal fun AndroidTdlibController.updateChannelSyncWorkerState(workerState: String) {
+    mutableSyncState.value = mutableSyncState.value.copy(workerState = workerState)
+}
+
+internal fun AndroidTdlibController.reportChannelSyncError(
+    message: String,
+    workerState: String = "FAILED",
+) {
+    val safeMessage = UserErrorMessage.fromMessage(
+        message,
+        "TDLib could not complete this request. Try again.",
+    )
+    mutableSyncState.value = mutableSyncState.value.copy(
+        status = ChannelSyncStatus.ERROR,
+        message = safeMessage,
+        workerState = workerState,
+        lastError = safeMessage,
+    )
 }
 
 internal fun AndroidTdlibController.cancelChannelSync() {
@@ -79,14 +122,16 @@ internal suspend fun AndroidTdlibController.reconcileChannelImpl() {
         }
         try {
             val id = requireClient()
-            mutableSyncState.value = ChannelSyncState(
+            mutableSyncState.value = mutableSyncState.value.copy(
                 status = ChannelSyncStatus.RESOLVING_CHANNEL,
+                chatId = null,
                 indexedCount = mediaDao.count(),
+                totalMessages = null,
                 message = "Resolving the configured channel…",
             )
             val accessibleChatId = resolveConfiguredChannel(id)
             channelId = accessibleChatId
-            mutableSyncState.value = ChannelSyncState(
+            mutableSyncState.value = mutableSyncState.value.copy(
                 status = ChannelSyncStatus.SYNCING,
                 chatId = accessibleChatId,
                 indexedCount = mediaDao.count(),
@@ -98,26 +143,23 @@ internal suspend fun AndroidTdlibController.reconcileChannelImpl() {
             mutableSyncState.value = mutableSyncState.value.copy(
                 status = ChannelSyncStatus.COMPLETE,
                 message = "Channel sync complete. New posts appear automatically.",
+                workerState = "SUCCEEDED",
+                lastError = null,
             )
         } catch (error: CancellationException) {
             if (!closeRequested.get() && !logoutInProgress.get()) {
                 mutableSyncState.value = mutableSyncState.value.copy(
                     status = ChannelSyncStatus.IDLE,
                     message = null,
+                    workerState = "CANCELLED",
                 )
             }
             throw error
         } catch (error: Exception) {
-            mutableSyncState.value = mutableSyncState.value.copy(
-                status = ChannelSyncStatus.ERROR,
-                message = error.userMessage(),
-            )
+            reportChannelSyncError(error.userMessage())
             throw error
         } catch (error: LinkageError) {
-            mutableSyncState.value = mutableSyncState.value.copy(
-                status = ChannelSyncStatus.ERROR,
-                message = "TDLib native sync failed. Cached photos remain available.",
-            )
+            reportChannelSyncError("TDLib native sync failed. Cached photos remain available.")
             throw error
         }
     }

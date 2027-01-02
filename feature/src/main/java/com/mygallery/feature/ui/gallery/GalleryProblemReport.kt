@@ -1,5 +1,7 @@
 package com.mygallery.feature.ui.gallery
 
+import com.mygallery.core.error.UserErrorMessage
+
 /** Device and connection metadata included only when the user explicitly shares a report. */
 data class GalleryProblemDiagnostics(
     val appVersion: String,
@@ -10,6 +12,9 @@ data class GalleryProblemDiagnostics(
     val tdlibStatus: String,
     val syncStatus: String,
     val itemCount: Int,
+    val syncWorkerState: String = "UNKNOWN",
+    val lastSyncError: String? = null,
+    val indexedCount: Int = 0,
 )
 
 /**
@@ -36,6 +41,18 @@ fun buildGalleryProblemReport(
         append("Network: ").append(if (diagnostics.isOnline) "online" else "offline").append('\n')
         append("TDLib status: ").append(diagnostics.tdlibStatus).append('\n')
         append("Channel sync status: ").append(diagnostics.syncStatus).append('\n')
+        append("Sync worker state: ")
+            .append(diagnostics.syncWorkerState.ifBlank { "unknown" })
+            .append('\n')
+        append("Last sync error: ")
+            .append(
+                diagnostics.lastSyncError
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { UserErrorMessage.fromMessage(it, "Channel sync failed. Retry.") }
+                    ?: "none",
+            )
+            .append('\n')
+        append("Indexed count: ").append(diagnostics.indexedCount).append('\n')
         append("Loaded gallery rows: ").append(diagnostics.itemCount).append('\n')
     }
 }
