@@ -9,8 +9,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Edit
@@ -20,6 +24,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -40,6 +45,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -172,6 +178,19 @@ fun DetailScreen(
         onCurrentItemChanged(currentItem)
     }
     val ambientColor = rememberAmbientColor(currentItem)
+    val titleItem = currentItem?.takeIf { !it.isPlaceholder }
+    // Do not toggle an initialItem before Room has supplied its matching full entity. The
+    // optimistic override is applied to that entity by DetailViewModel as soon as it arrives.
+    val heartItem = state.item?.takeIf { it.id == mediaId && !it.isPlaceholder }
+        ?: state.items.firstOrNull { it.id == mediaId && !it.isPlaceholder }
+    val viewerTitle = if (ambientMode) {
+        stringResource(R.string.ambient_frame_title)
+    } else {
+        titleItem?.let { item ->
+            val title = item.caption.ifBlank { item.fileName }
+            if (title.isBlank()) photoDateLabel(item) else "$title  •  ${photoDateLabel(item)}"
+        } ?: stringResource(R.string.detail_title)
+    }
 
     val requestBack: (Boolean) -> Unit = { sharedElement ->
         infoVisible = false
@@ -310,15 +329,39 @@ fun DetailScreen(
                         .align(Alignment.TopCenter)
                         .alpha((1f - dismissState.progress.value).coerceIn(0f, 1f)),
                     title = {
-                        Text(
-                            text = if (ambientMode) {
-                                stringResource(R.string.ambient_frame_title)
-                            } else {
-                                currentItem?.takeIf { !it.isPlaceholder }?.let(::photoDateLabel)
-                                    ?: stringResource(R.string.detail_title)
-                            },
-                            color = Color.White,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = viewerTitle,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!ambientMode) {
+                                if (heartItem != null) {
+                                    LiquidHeartButton(
+                                        itemId = heartItem.id,
+                                        isFavorite = heartItem.isFavorite,
+                                        favoriteRevision = state.favoriteRevision,
+                                        favoritePending = heartItem.id in state.favoritePendingIds,
+                                        animationsEnabled = animationsEnabled,
+                                        enabled = downloadsEnabled,
+                                        onToggle = {
+                                            viewModel.toggleFavorite(
+                                                heartItem.id,
+                                                heartItem.isFavorite,
+                                            )
+                                        },
+                                    )
+                                } else {
+                                    // Keep the action space stable without animating a placeholder.
+                                    Spacer(modifier = Modifier.size(48.dp))
+                                }
+                            }
+                        }
                     },
                     navigationIcon = {
                         IconButton(onClick = { requestBack(true) }, enabled = downloadsEnabled) {
@@ -367,6 +410,16 @@ fun DetailScreen(
                         actionIconContentColor = Color.White,
                     ),
                 )
+
+                if (state.favoriteSaveError) {
+                    Snackbar(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(16.dp),
+                    ) {
+                        Text(stringResource(R.string.favorite_save_error))
+                    }
+                }
 
                 if (!state.isOnline) {
                     OfflineBanner(

@@ -12,6 +12,8 @@ import com.mygallery.core.timeline.toPlaceholderMedia
 import com.mygallery.core.viewer.viewerWindow
 import com.mygallery.data.repository.GalleryRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,7 +23,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class DetailUiState(
@@ -35,6 +40,12 @@ data class DetailUiState(
     val isLoading: Boolean = true,
     val errorMessage: String? = null,
     val isOnline: Boolean = true,
+    /** Monotonically increasing revision used to ignore stale optimistic favorite emissions. */
+    val favoriteRevision: Long = 0L,
+    /** A separate action error must not replace the full-screen photo with a loading error. */
+    val favoriteSaveError: Boolean = false,
+    /** Ids with an optimistic write still in flight; used to reject stale Room emissions. */
+    val favoritePendingIds: Set<String> = emptySet(),
 )
 
 private data class ItemAccessIds(
@@ -50,6 +61,20 @@ private data class DetailRequest(
     val includeLocked: Boolean,
     /** Null until Room has supplied the complete access snapshot. */
     val accessIds: ItemAccessIds?,
+)
+
+private data class FavoriteOverride(
+    val value: Boolean,
+    val revision: Long,
+    val pending: Boolean,
+    /** Room has already emitted this value while the write was still running. */
+    val roomConfirmed: Boolean = false,
+)
+
+private data class FavoriteWrite(
+    val id: String,
+    val value: Boolean,
+    val revision: Long,
 )
 
 @HiltViewModel
@@ -88,7 +113,7 @@ class DetailViewModel @Inject constructor(
         initialValue = null,
     )
 
-    val uiState = combine(
+    private val roomUiState = combine(
         selectedMediaId,
         timelineMetadata,
         sequenceOverride,
@@ -161,6 +186,8 @@ class DetailViewModel @Inject constructor(
                     ?: "Unable to read the local photo index.",
             ),
         )
+    }.onEach { room ->
+        onRoomFavorites(room)
     }.combine(networkMonitor.isOnline) { state, online ->
         state.copy(isOnline = online)
     }.stateIn(
@@ -169,7 +196,142 @@ class DetailViewModel @Inject constructor(
         initialValue = DetailUiState(),
     )
 
+    private val favoriteOverrides = MutableStateFlow<Map<String, FavoriteOverride>>(emptyMap())
+    private val favoriteRevision = MutableStateFlow(0L)
+    private val favoriteSaveError = MutableStateFlow(false)
+    private val favoriteWrites = Channel<FavoriteWrite>(Channel.UNLIMITED)
+    private val confirmedFavorites = mutableMapOf<String, Boolean>()
+
+    /** Room remains authoritative; overrides only make a tap visible before its write finishes. */
+    val uiState = combine(
+        roomUiState,
+        favoriteOverrides,
+        favoriteRevision,
+        favoriteSaveError,
+    ) { room, overrides, revision, saveError ->
+        fun withFavorite(item: MediaItem): MediaItem {
+            val override = overrides[item.id] ?: return item
+            return item.copy(isFavorite = override.value)
+        }
+
+        room.copy(
+            item = room.item?.let { withFavorite(it) },
+            items = room.items.map { withFavorite(it) },
+            favoriteRevision = revision,
+            favoriteSaveError = saveError,
+            favoritePendingIds = overrides.filterValues { it.pending }.keys,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = DetailUiState(),
+    )
+
+    private fun onRoomFavorites(room: DetailUiState) {
+        val stored = (room.items + listOfNotNull(room.item))
+            .filter { !it.isPlaceholder }
+            .associate { it.id to it.isFavorite }
+
+        // A pending override wins over an older Room emission. A settled override waits for
+        // its matching value (or a newer value after Room has confirmed it) before Room resumes.
+        favoriteOverrides.update { overrides ->
+            overrides.mapNotNull { (id, override) ->
+                val roomValue = stored[id] ?: return@mapNotNull override
+                when {
+                    roomValue == override.value && override.pending &&
+                        !override.roomConfirmed -> override.copy(roomConfirmed = true)
+                    roomValue == override.value && !override.pending -> null
+                    !override.pending && override.roomConfirmed -> null
+                    else -> override
+                }
+            }.toMap()
+        }
+        stored.forEach { (id, value) ->
+            val override = favoriteOverrides.value[id]
+            if (override == null || override.value == value) {
+                confirmedFavorites[id] = value
+            }
+        }
+    }
+
+    private fun roomFavorite(id: String): Boolean? {
+        val state = roomUiState.value
+        return state.items.firstOrNull { it.id == id && !it.isPlaceholder }?.isFavorite
+            ?: state.item?.takeIf { it.id == id && !it.isPlaceholder }?.isFavorite
+    }
+
+    init {
+        // One ordered writer per DetailViewModel prevents rapid taps from reaching Room out of order.
+        viewModelScope.launch {
+            for (write in favoriteWrites) {
+                try {
+                    repository.setFavorite(write.id, write.value)
+                    confirmedFavorites[write.id] = write.value
+                    val roomHasTarget = roomFavorite(write.id) == write.value
+                    favoriteOverrides.update { overrides ->
+                        val current = overrides[write.id] ?: return@update overrides
+                        if (current.revision != write.revision) {
+                            overrides
+                        } else if (current.roomConfirmed || roomHasTarget) {
+                            overrides - write.id
+                        } else {
+                            overrides + (write.id to current.copy(pending = false))
+                        }
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    val current = favoriteOverrides.value[write.id]
+                    if (current?.revision == write.revision) {
+                        // Restore the last confirmed value, not merely the inverse of this tap.
+                        val restored = confirmedFavorites[write.id] ?: !write.value
+                        val revision = favoriteRevision.value + 1L
+                        favoriteOverrides.update { overrides ->
+                            val latest = overrides[write.id] ?: return@update overrides
+                            if (latest.revision != write.revision) {
+                                overrides
+                            } else {
+                                overrides + (
+                                    write.id to FavoriteOverride(
+                                        value = restored,
+                                        revision = revision,
+                                        pending = false,
+                                        roomConfirmed = roomFavorite(write.id) == restored,
+                                    )
+                                )
+                            }
+                        }
+                        favoriteRevision.value = revision
+                        favoriteSaveError.value = true
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Applies the optimistic value synchronously and returns it with its revision for the heart.
+     * The actual persistence still happens only through [GalleryRepository.setFavorite].
+     */
+    fun toggleFavorite(id: String, fallbackFavorite: Boolean? = null): FavoriteToggleResult {
+        val current = favoriteOverrides.value[id]?.value
+            ?: roomFavorite(id)
+            ?: confirmedFavorites[id]
+            ?: fallbackFavorite
+            ?: return FavoriteToggleResult(false, favoriteRevision.value)
+        val target = !current
+        val revision = favoriteRevision.value + 1L
+        favoriteOverrides.update {
+            it + (id to FavoriteOverride(target, revision, pending = true))
+        }
+        favoriteRevision.value = revision
+        favoriteSaveError.value = false
+        favoriteWrites.trySend(FavoriteWrite(id, target, revision))
+        return FavoriteToggleResult(target, revision)
+    }
+
     fun load(mediaId: String, sequence: List<String>? = null, includeLocked: Boolean = false) {
+        favoriteSaveError.value = false
         this.includeLocked.value = includeLocked
         if (sequence != null) sequenceOverride.value = sequence
         if (selectedMediaId.value != mediaId) selectedMediaId.value = mediaId
