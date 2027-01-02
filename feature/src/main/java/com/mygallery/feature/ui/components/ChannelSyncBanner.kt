@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.mygallery.core.error.UserErrorMessage
 import com.mygallery.core.theme.GallerySpacing
 import com.mygallery.core.tdlib.ChannelSyncState
 import com.mygallery.core.tdlib.ChannelSyncStatus
@@ -38,6 +39,14 @@ fun ChannelSyncBanner(
         MaterialTheme.colorScheme.onErrorContainer
     } else {
         MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    val message = if (isError) {
+        UserErrorMessage.fromMessage(
+            state.message,
+            stringResource(R.string.sync_error_message),
+        )
+    } else {
+        state.message ?: stringResource(R.string.sync_in_progress_message)
     }
     Card(
         modifier = modifier
@@ -74,10 +83,7 @@ fun ChannelSyncBanner(
                     color = contentColor,
                 )
                 Text(
-                    text = state.message
-                        ?: stringResource(
-                            if (isError) R.string.sync_error_message else R.string.sync_in_progress_message,
-                        ),
+                    text = message,
                     style = MaterialTheme.typography.bodySmall,
                     color = contentColor,
                 )

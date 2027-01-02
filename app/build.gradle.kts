@@ -173,6 +173,8 @@ dependencies {
     implementation(libs.androidx.fragment)
     implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.work.runtime.ktx)
+    // Operation.await() is inline and uses this extension at the app call site.
+    implementation(libs.androidx.concurrent.futures.ktx)
     implementation(libs.androidx.hilt.work)
     implementation(libs.androidx.profileinstaller)
     baselineProfile(project(":baselineprofile"))
@@ -185,6 +187,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.play.services)
 
     ksp(libs.hilt.compiler)
+    ksp(libs.androidx.hilt.compiler)
     ksp(libs.kotlin.metadata.jvm)
 
     debugImplementation(libs.leakcanary.android)
@@ -201,6 +204,7 @@ dependencies {
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.espresso.core)
     androidTestImplementation(libs.androidx.test.uiautomator)
+    androidTestImplementation(libs.androidx.work.testing)
     androidTestImplementation(libs.hilt.android.testing)
     androidTestImplementation(libs.leakcanary.android)
 }

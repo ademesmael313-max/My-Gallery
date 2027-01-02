@@ -22,6 +22,9 @@ fun galleryProblemDiagnostics(
     tdlibStatus = state.tdlib.status.name,
     syncStatus = state.sync.status.name,
     itemCount = itemCount,
+    syncWorkerState = state.sync.workerState,
+    lastSyncError = state.sync.lastError,
+    indexedCount = state.sync.indexedCount,
 )
 
 /** Opens the system share sheet so the user chooses the recipient and receiving app. */

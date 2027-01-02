@@ -1,7 +1,6 @@
 package com.mygallery.tdlib
 
 import com.mygallery.core.tdlib.ChannelSyncState
-import com.mygallery.core.tdlib.ChannelSyncStatus
 import com.mygallery.core.tdlib.FloodWaitPolicy
 import com.mygallery.core.tdlib.TELEGRAM_CREDENTIALS_REQUIRED_MESSAGE
 import com.mygallery.core.tdlib.TELEGRAM_CREDENTIAL_STORAGE_MESSAGE
@@ -238,11 +237,9 @@ internal fun AndroidTdlibController.dispatchUpdate(update: JSONObject, id: Int) 
                 "chatJoinRequestResultApproved" -> {
                     if (update.optLong("chat_id", 0L) != 0L) syncChannel()
                 }
-                "chatJoinRequestResultDeclined" -> mutableSyncState.value =
-                    mutableSyncState.value.copy(
-                        status = ChannelSyncStatus.ERROR,
-                        message = "The channel join request was declined.",
-                    )
+                "chatJoinRequestResultDeclined" -> reportChannelSyncError(
+                    "The channel join request was declined.",
+                )
             }
         }
     }

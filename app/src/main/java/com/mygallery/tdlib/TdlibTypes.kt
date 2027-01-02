@@ -1,5 +1,6 @@
 package com.mygallery.tdlib
 
+import androidx.work.ExistingWorkPolicy
 import com.mygallery.core.tdlib.VisibleMediaDownload
 import kotlinx.coroutines.CompletableDeferred
 import org.json.JSONObject
@@ -60,3 +61,14 @@ internal const val MAX_SAVED_HISTORY_PAGES = 100
 internal const val MAX_DOWNLOAD_CANCELLATION_ROUNDS = 16
 internal const val DOWNLOAD_LOCK_TIMEOUT_MS = 30_000L
 internal const val CHANNEL_SYNC_WORK = "channel-full-reconciliation"
+internal val CHANNEL_SYNC_EXISTING_WORK_POLICY = ExistingWorkPolicy.APPEND_OR_REPLACE
+internal const val GALLERY_SYNC_LOG_TAG = "GallerySync"
+
+/** Logs only safe state and exception-type metadata, never TDLib payloads or exception messages. */
+internal fun logGallerySync(workerState: String, error: Throwable? = null) {
+    val exceptionType = error?.javaClass?.simpleName?.ifEmpty { "unknown" } ?: "none"
+    android.util.Log.i(
+        GALLERY_SYNC_LOG_TAG,
+        "workerState=$workerState exceptionType=$exceptionType",
+    )
+}
