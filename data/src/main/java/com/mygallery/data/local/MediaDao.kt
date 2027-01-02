@@ -13,6 +13,7 @@ import com.mygallery.core.tdlib.isDownloadableRemoteId
 import com.mygallery.core.tdlib.isPersistentRemoteFileIdentity
 import com.mygallery.core.tdlib.isValidRemoteId
 import com.mygallery.core.tdlib.isValidRemoteUniqueId
+import com.mygallery.core.tdlib.isVerifiedRemoteIdRotation
 import com.mygallery.core.tdlib.isPersistentTdlibMessageId
 import com.mygallery.core.tdlib.isValidTdlibMessageId
 import com.mygallery.core.tdlib.parseRequestedCursors
@@ -20,6 +21,105 @@ import kotlinx.coroutines.flow.Flow
 
 private fun MediaItemEntity.isProtectedLocalRow(): Boolean =
     isLocalCopy || id.startsWith("local:") || id.startsWith("portable:")
+
+/**
+ * Reject ownership collisions when an existing row's persistent identity changes. Ordinary sync
+ * may legitimately contain repeated files; unchanged rows are skipped, while a rotation or native/
+ * stable-ID refresh must not transfer an identity to another row or worsen ambiguity.
+ */
+private suspend fun MediaDao.requireNoIdentityCollisions(
+    item: MediaItemEntity,
+    previous: MediaItemEntity?,
+) {
+    if (previous == null) return
+    val fullRemoteChanged = previous.remoteFileId != item.remoteFileId
+    val thumbnailRemoteChanged = previous.thumbnailRemoteFileId != item.thumbnailRemoteFileId
+    val fullNativeChanged = previous.tdlibFileId != item.tdlibFileId
+    val thumbnailNativeChanged = previous.thumbnailFileId != item.thumbnailFileId
+    val fullUniqueChanged = previous.remoteUniqueId != item.remoteUniqueId
+    val thumbnailUniqueChanged = previous.thumbnailRemoteUniqueId != item.thumbnailRemoteUniqueId
+    val identityChanged = previous.id != item.id || previous.chatId != item.chatId ||
+        previous.messageId != item.messageId || fullNativeChanged || thumbnailNativeChanged ||
+        fullUniqueChanged || thumbnailUniqueChanged || fullRemoteChanged || thumbnailRemoteChanged
+    if (!identityChanged) return
+    val remoteAssignmentChanged =
+        fullRemoteChanged && item.remoteFileId.isNotEmpty() ||
+            thumbnailRemoteChanged && item.thumbnailRemoteFileId.isNotEmpty()
+    val nativeIdentityChanged = fullNativeChanged || thumbnailNativeChanged
+    val uniqueIdentityChanged = fullUniqueChanged || thumbnailUniqueChanged
+
+    fun requireSingleOwner(description: String, matches: List<MediaItemEntity>) {
+        require(matches.all { it.id == item.id }) {
+            "The $description identity collides with another gallery row."
+        }
+    }
+
+    if (remoteAssignmentChanged || uniqueIdentityChanged) {
+        require(
+            item.remoteFileId.isEmpty() || item.thumbnailRemoteFileId.isEmpty() ||
+                item.remoteFileId != item.thumbnailRemoteFileId ||
+                item.remoteUniqueId == item.thumbnailRemoteUniqueId,
+        ) { "Full and thumbnail remote IDs claim different persistent identities." }
+    }
+    if (nativeIdentityChanged || uniqueIdentityChanged) {
+        require(
+            item.tdlibFileId <= 0 || item.thumbnailFileId <= 0 ||
+                item.tdlibFileId != item.thumbnailFileId ||
+                item.remoteUniqueId == item.thumbnailRemoteUniqueId,
+        ) { "Full and thumbnail native IDs claim different persistent identities." }
+    }
+
+    if (remoteAssignmentChanged) {
+        if (item.remoteFileId.isNotEmpty()) {
+            requireSingleOwner(
+                "remote file",
+                itemsByRemoteFileId(item.remoteFileId) +
+                    itemsByThumbnailRemoteFileId(item.remoteFileId),
+            )
+        }
+        if (item.thumbnailRemoteFileId.isNotEmpty()) {
+            requireSingleOwner(
+                "thumbnail remote file",
+                itemsByRemoteFileId(item.thumbnailRemoteFileId) +
+                    itemsByThumbnailRemoteFileId(item.thumbnailRemoteFileId),
+            )
+        }
+    }
+    if (remoteAssignmentChanged || fullNativeChanged) {
+        if (item.tdlibFileId > 0) {
+            requireSingleOwner(
+                "numeric file",
+                itemsByFileId(item.tdlibFileId) + itemsByThumbnailFileId(item.tdlibFileId),
+            )
+        }
+    }
+    if (remoteAssignmentChanged || thumbnailNativeChanged) {
+        if (item.thumbnailFileId > 0) {
+            requireSingleOwner(
+                "thumbnail numeric file",
+                itemsByFileId(item.thumbnailFileId) + itemsByThumbnailFileId(item.thumbnailFileId),
+            )
+        }
+    }
+    if (remoteAssignmentChanged || fullUniqueChanged) {
+        if (item.remoteUniqueId.isNotEmpty()) {
+            requireSingleOwner(
+                "persistent unique",
+                itemsByRemoteUniqueId(item.remoteUniqueId) +
+                    itemsByThumbnailRemoteUniqueId(item.remoteUniqueId),
+            )
+        }
+    }
+    if (remoteAssignmentChanged || thumbnailUniqueChanged) {
+        if (item.thumbnailRemoteUniqueId.isNotEmpty()) {
+            requireSingleOwner(
+                "thumbnail persistent unique",
+                itemsByRemoteUniqueId(item.thumbnailRemoteUniqueId) +
+                    itemsByThumbnailRemoteUniqueId(item.thumbnailRemoteUniqueId),
+            )
+        }
+    }
+}
 
 internal fun MediaItemEntity.requireLocalCopyShape() {
     require(
@@ -41,7 +141,9 @@ private fun MediaItemEntity.requireChannelRowIdentity(previous: MediaItemEntity?
     require(chatId != 0L && isPersistentTdlibMessageId(messageId)) {
         "A channel write requires a persistent chat and server message identity."
     }
-    require(previous == null || previous.id == id) {
+    require(previous == null || previous.id == id && previous.chatId == chatId &&
+        previous.messageId == messageId
+    ) {
         "The channel message would replace a cached row with a different stable ID."
     }
 }
@@ -463,6 +565,46 @@ interface MediaDao {
                 existing.chatId == item.chatId && existing.messageId == item.messageId &&
                     !existing.isProtectedLocalRow(),
             ) { "A different local item already uses this channel identity." }
+            val exactRow = existing.id == item.id && existing.chatId == item.chatId &&
+                existing.messageId == item.messageId
+            fun verifiedRemoteIdUpdate(
+                cachedRemoteId: String,
+                cachedUniqueId: String,
+                incomingRemoteId: String,
+                incomingUniqueId: String,
+            ): Boolean {
+                // Full channel rows require a nonblank ID below; a blank thumbnail is a valid
+                // omitted variant and retains the existing clear-state behavior.
+                if (cachedRemoteId == incomingRemoteId || incomingRemoteId.isEmpty()) return true
+                if (cachedRemoteId.isEmpty() && incomingRemoteId.isNotEmpty()) {
+                    return exactRow && isValidRemoteUniqueId(cachedUniqueId) &&
+                        cachedUniqueId == incomingUniqueId && isValidRemoteId(incomingRemoteId)
+                }
+                return isVerifiedRemoteIdRotation(
+                    cachedRemoteId,
+                    cachedUniqueId,
+                    incomingRemoteId,
+                    incomingUniqueId,
+                    exactRow,
+                )
+            }
+            require(
+                verifiedRemoteIdUpdate(
+                    existing.remoteFileId,
+                    existing.remoteUniqueId,
+                    item.remoteFileId,
+                    item.remoteUniqueId,
+                ),
+            ) { "The full-file remote identity changed without stable row verification." }
+            require(
+                verifiedRemoteIdUpdate(
+                    existing.thumbnailRemoteFileId,
+                    existing.thumbnailRemoteUniqueId,
+                    item.thumbnailRemoteFileId,
+                    item.thumbnailRemoteUniqueId,
+                ),
+            ) { "The thumbnail remote identity changed without stable row verification." }
+            requireNoIdentityCollisions(item, existing)
             require(updateMediaItem(item) == 1) {
                 "The channel item could not be updated without replacing it."
             }
@@ -615,6 +757,7 @@ interface MediaDao {
     suspend fun applyDownloadForIdentity(
         fullUpdate: MediaDownloadUpdate?,
         thumbnailUpdate: MediaDownloadUpdate?,
+        expectedRow: MediaItemEntity? = null,
     ): Boolean {
         val updates = listOfNotNull(fullUpdate, thumbnailUpdate)
         require(updates.isNotEmpty()) { "A file update must contain a gallery variant." }
@@ -627,11 +770,89 @@ interface MediaDao {
             isPersistentRemoteFileIdentity(it.fileId, it.remoteFileId, it.remoteUniqueId) &&
                 isDownloadableRemoteId(it.remoteFileId)
         }) { "A gallery download update requires a complete, downloadable remote identity." }
-        val current = itemById(first.itemId) ?: error("The gallery row is missing.")
+        var current = itemById(first.itemId) ?: error("The gallery row is missing.")
         require(
             current.chatId == 0L && current.messageId == 0L ||
                 current.chatId != 0L && isPersistentTdlibMessageId(current.messageId),
         ) { "A partial channel identity cannot be updated by a file response." }
+        require(!current.isProtectedLocalRow()) {
+            "A protected local row cannot be updated by a file response."
+        }
+
+        // The expected row is captured before TDLib I/O. A changed nonblank remote.id is
+        // reconciled only when that exact row/chat/message snapshot still matches and the stable
+        // unique_id is unchanged. The subsequent strict SQL predicates remain unchanged.
+        val exactExpectedRow = expectedRow != null &&
+            current.id == expectedRow.id && current.chatId == expectedRow.chatId &&
+            current.messageId == expectedRow.messageId &&
+            current.tdlibFileId == expectedRow.tdlibFileId &&
+            current.remoteUniqueId == expectedRow.remoteUniqueId &&
+            current.remoteFileId == expectedRow.remoteFileId &&
+            current.thumbnailFileId == expectedRow.thumbnailFileId &&
+            current.thumbnailRemoteUniqueId == expectedRow.thumbnailRemoteUniqueId &&
+            current.thumbnailRemoteFileId == expectedRow.thumbnailRemoteFileId &&
+            current.chatId != 0L && isPersistentTdlibMessageId(current.messageId)
+        fun rotationVerified(
+            cachedRemoteFileId: String,
+            cachedRemoteUniqueId: String,
+            update: MediaDownloadUpdate,
+        ): Boolean = isVerifiedRemoteIdRotation(
+            cachedRemoteFileId,
+            cachedRemoteUniqueId,
+            update.remoteFileId,
+            update.remoteUniqueId,
+            exactExpectedRow,
+        )
+        // Blank cached IDs retain the existing backfill predicates below. Only a known nonblank
+        // ID takes the new exact-row rotation branch.
+        val fullRemoteIdUpdate = fullUpdate?.takeIf {
+            current.remoteFileId.isNotEmpty() && current.remoteFileId != it.remoteFileId
+        }
+        val thumbnailRemoteIdUpdate = thumbnailUpdate?.takeIf {
+            current.thumbnailRemoteFileId.isNotEmpty() &&
+                current.thumbnailRemoteFileId != it.remoteFileId
+        }
+        if (fullRemoteIdUpdate != null || thumbnailRemoteIdUpdate != null) {
+            fullRemoteIdUpdate?.let { update ->
+                require(rotationVerified(current.remoteFileId, current.remoteUniqueId, update)) {
+                    "The full-file remote identity changed without exact row verification."
+                }
+            }
+            thumbnailRemoteIdUpdate?.let { update ->
+                require(rotationVerified(
+                    current.thumbnailRemoteFileId,
+                    current.thumbnailRemoteUniqueId,
+                    update,
+                )) { "The thumbnail remote identity changed without exact row verification." }
+            }
+            val reconciled = current.copy(
+                tdlibFileId = if (fullRemoteIdUpdate != null) {
+                    fullRemoteIdUpdate.fileId
+                } else {
+                    current.tdlibFileId
+                },
+                remoteFileId = if (fullRemoteIdUpdate != null) {
+                    fullRemoteIdUpdate.remoteFileId
+                } else {
+                    current.remoteFileId
+                },
+                thumbnailFileId = if (thumbnailRemoteIdUpdate != null) {
+                    thumbnailRemoteIdUpdate.fileId
+                } else {
+                    current.thumbnailFileId
+                },
+                thumbnailRemoteFileId = if (thumbnailRemoteIdUpdate != null) {
+                    thumbnailRemoteIdUpdate.remoteFileId
+                } else {
+                    current.thumbnailRemoteFileId
+                },
+            )
+            requireNoIdentityCollisions(reconciled, current)
+            require(updateMediaItem(reconciled) == 1) {
+                "The verified gallery identity could not be reconciled."
+            }
+            current = reconciled
+        }
         fullUpdate?.let { update ->
             require(
                 current.remoteUniqueId == update.remoteUniqueId &&

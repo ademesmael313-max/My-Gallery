@@ -274,7 +274,7 @@ class MediaItemEntityTest {
     }
 
     @Test
-    fun `verified sync backfills remote id and rejects a changed remote id`() {
+    fun `verified sync backfills remote id and reconciles a changed remote id`() {
         val previous = MediaItemEntity(
             id = "-100123:42",
             chatId = -100123,
@@ -301,6 +301,11 @@ class MediaItemEntityTest {
         val backfilled = incoming.withPreservedDownload(previous)
         assertEquals("remote-7", backfilled.remoteFileId)
         assertEquals("/tmp/photo.jpg", backfilled.localPath)
+        val differentRowBackfill = incoming.copy(id = "-100123:43", messageId = 43)
+        assertTrue(
+            runCatching { differentRowBackfill.withPreservedDownload(previous) }
+                .exceptionOrNull() is IllegalArgumentException,
+        )
 
         val known = previous.copy(remoteFileId = "remote-old")
         val changed = known.copy(
@@ -309,9 +314,19 @@ class MediaItemEntityTest {
             localPath = null,
             downloadState = DownloadState.NOT_DOWNLOADED,
         )
-        val error = runCatching { changed.withPreservedDownload(known) }.exceptionOrNull()
-        assertTrue(error is IllegalArgumentException)
+        val reconciled = changed.withPreservedDownload(known)
+        assertEquals("remote-new", reconciled.remoteFileId)
+        assertEquals(71, reconciled.tdlibFileId)
+        assertEquals("/tmp/photo.jpg", reconciled.localPath)
         assertEquals("remote-old", known.remoteFileId)
+
+        val differentUnique = changed.copy(remoteUniqueId = "unique-other")
+        val error = runCatching { differentUnique.withPreservedDownload(known) }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+
+        val differentRow = changed.copy(id = "-100123:43", messageId = 43)
+        val rowError = runCatching { differentRow.withPreservedDownload(known) }.exceptionOrNull()
+        assertTrue(rowError is IllegalArgumentException)
     }
 
     @Test

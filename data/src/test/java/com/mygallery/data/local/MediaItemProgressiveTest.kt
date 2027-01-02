@@ -4,6 +4,7 @@ import com.mygallery.core.domain.DownloadState
 import com.mygallery.core.domain.MediaKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MediaItemProgressiveTest {
@@ -157,6 +158,61 @@ class MediaItemProgressiveTest {
         assertEquals(0, merged.minithumbnailHeight)
         assertEquals(0, merged.thumbnailWidth)
         assertEquals(0, merged.thumbnailHeight)
+    }
+
+    @Test
+    fun `omitted thumbnail can be cleared without treating it as a rotation`() {
+        val previous = entity().copy(
+            thumbnailPath = "/tmp/thumb.jpg",
+            thumbnailRemoteUniqueId = "thumb-remote",
+            thumbnailRemoteFileId = "thumb-old",
+            thumbnailFileId = 22,
+            thumbnailDownloadState = DownloadState.DOWNLOADED,
+        )
+        val refreshed = previous.copy(
+            thumbnailPath = null,
+            thumbnailRemoteUniqueId = "",
+            thumbnailRemoteFileId = "",
+            thumbnailFileId = 0,
+            thumbnailDownloadState = DownloadState.NOT_DOWNLOADED,
+        )
+
+        val merged = refreshed.withPreservedDownload(previous, preserveMissingIdentity = false)
+        assertNull(merged.thumbnailPath)
+        assertEquals("", merged.thumbnailRemoteFileId)
+        assertEquals(0, merged.thumbnailFileId)
+    }
+
+    @Test
+    fun `verified thumbnail remote id rotation preserves only the exact row`() {
+        val previous = entity().copy(
+            thumbnailPath = "/tmp/thumb.jpg",
+            thumbnailRemoteUniqueId = "thumb-remote",
+            thumbnailRemoteFileId = "thumb-old",
+            thumbnailFileId = 22,
+            thumbnailDownloadState = DownloadState.DOWNLOADED,
+        )
+        val refreshed = previous.copy(
+            thumbnailPath = null,
+            thumbnailRemoteFileId = "thumb-new",
+            thumbnailFileId = 23,
+            thumbnailDownloadState = DownloadState.NOT_DOWNLOADED,
+        )
+
+        val merged = refreshed.withPreservedDownload(previous)
+        assertEquals("thumb-new", merged.thumbnailRemoteFileId)
+        assertEquals("/tmp/thumb.jpg", merged.thumbnailPath)
+
+        val differentRow = refreshed.copy(id = "-100123:43", messageId = 43)
+        assertTrue(
+            runCatching { differentRow.withPreservedDownload(previous) }
+                .exceptionOrNull() is IllegalArgumentException,
+        )
+        val differentUnique = refreshed.copy(thumbnailRemoteUniqueId = "other-thumb")
+        assertTrue(
+            runCatching { differentUnique.withPreservedDownload(previous) }
+                .exceptionOrNull() is IllegalArgumentException,
+        )
     }
 
     @Test
