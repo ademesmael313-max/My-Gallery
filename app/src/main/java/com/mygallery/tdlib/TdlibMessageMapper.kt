@@ -21,9 +21,11 @@ internal object TdlibMessageMapper {
         if (messageId == 0L) return null
         val content = message.optJSONObject("content") ?: return null
 
-        val media = when (content.optString("@type", "")) {
+        val contentType = content.optString("@type", "")
+        val media = when (contentType) {
             "messagePhoto" -> photoMedia(content.optJSONObject("photo"))
-            "messageDocument" -> imageDocumentMedia(content.optJSONObject("document"))
+            "messageDocument" -> documentMedia(content.optJSONObject("document"))
+            "messageVideo" -> videoMedia(content.optJSONObject("video"))
             else -> null
         } ?: return null
 
@@ -60,7 +62,9 @@ internal object TdlibMessageMapper {
             tdlibFileId = file.optInt("id", 0),
             mimeType = media.mimeType,
             byteCount = size,
-            kind = MediaKind.PHOTO,
+            kind = media.kind,
+            duration = media.duration,
+            supportsStreaming = media.supportsStreaming,
             downloadState = when {
                 downloadedPath != null -> DownloadState.DOWNLOADED
                 active -> DownloadState.DOWNLOADING
@@ -68,7 +72,7 @@ internal object TdlibMessageMapper {
             },
             caption = caption,
             fileName = media.fileName,
-            isCompressedPhoto = content.optString("@type", "") == "messagePhoto",
+            isCompressedPhoto = contentType == "messagePhoto",
             albumId = message.optLong("media_album_id", 0L),
             editDate = message.optLong("edit_date", 0L) * 1_000L,
             minithumbnail = mini?.optString("data", "").orEmpty(),
@@ -132,42 +136,100 @@ internal object TdlibMessageMapper {
         )
     }
 
-    private fun imageDocumentMedia(document: JSONObject?): Media? {
+    private fun documentMedia(document: JSONObject?): Media? {
         document ?: return null
         val mimeType = document.optString("mime_type", "").lowercase(Locale.ROOT)
-        if (!mimeType.startsWith("image/")) return null
-        val thumbnail = document.optJSONObject("thumbnail")
-        val thumbnailValue = document.opt("thumbnail")
-        // TDLib's JSON generator omits null custom object fields; explicit null is also valid.
-        if (thumbnailValue != null && thumbnailValue != JSONObject.NULL && thumbnail == null) {
-            return null
+        val kind = when {
+            mimeType.startsWith("image/") -> MediaKind.PHOTO
+            mimeType.startsWith("video/") -> MediaKind.VIDEO
+            else -> return null
         }
-        val thumbnailFile = if (thumbnail != null) {
-            thumbnail.optJSONObject("file") ?: return null
-        } else {
-            null
-        }
+        val thumbnailResult = readThumbnail(document)
+        if (!thumbnailResult.valid) return null
+        val thumbnail = thumbnailResult.source
         val documentFile = document.optJSONObject("document") ?: return null
         if (!hasValidRemoteIdentity(documentFile) || documentFile.optInt("id", 0) < 0 ||
-            thumbnailFile != null &&
-                (!hasValidRemoteIdentity(thumbnailFile) || thumbnailFile.optInt("id", 0) < 0)
+            thumbnail != null &&
+                (!hasValidRemoteIdentity(thumbnail.file) || thumbnail.file.optInt("id", 0) < 0)
         ) return null
-        return Media(
-            file = documentFile,
+        val duration = if (kind == MediaKind.VIDEO) {
+            document.optLong("duration", 0L)
+        } else {
+            0L
+        }
+        if (duration < 0L) return null
+        val width = if (kind == MediaKind.VIDEO) {
+            document.optInt("width", thumbnail?.width ?: 0)
+        } else {
             // Document has no full-size dimension fields in v1.8.72. Thumbnail dimensions
             // are the only dimensions supplied before the image is decoded after download.
-            width = thumbnail?.optInt("width", 0) ?: 0,
-            height = thumbnail?.optInt("height", 0) ?: 0,
+            thumbnail?.width ?: 0
+        }
+        val height = if (kind == MediaKind.VIDEO) {
+            document.optInt("height", thumbnail?.height ?: 0)
+        } else {
+            thumbnail?.height ?: 0
+        }
+        if (width < 0 || height < 0) return null
+        return Media(
+            file = documentFile,
+            width = width,
+            height = height,
             mimeType = mimeType,
             fileName = document.optString("file_name", "").orEmpty(),
             minithumbnail = document.optJSONObject("minithumbnail"),
-            thumbnail = thumbnailFile?.let { file ->
-                ThumbnailSource(
-                    file = file,
-                    width = thumbnail?.optInt("width", 0) ?: 0,
-                    height = thumbnail?.optInt("height", 0) ?: 0,
-                )
-            },
+            thumbnail = thumbnail,
+            kind = kind,
+            duration = duration,
+            // These fields are not part of TDLib Document in v1.8.72. They are read
+            // defensively when a compatible payload supplies them; otherwise zero/false
+            // means unknown and the full-history pass can refresh the message later.
+            supportsStreaming = kind == MediaKind.VIDEO &&
+                document.optBoolean("supports_streaming", false),
+        )
+    }
+
+    private fun videoMedia(video: JSONObject?): Media? {
+        video ?: return null
+        val thumbnailResult = readThumbnail(video)
+        if (!thumbnailResult.valid) return null
+        val thumbnail = thumbnailResult.source
+        val videoFile = video.optJSONObject("video") ?: return null
+        if (!hasValidRemoteIdentity(videoFile) || videoFile.optInt("id", 0) < 0 ||
+            thumbnail != null &&
+                (!hasValidRemoteIdentity(thumbnail.file) || thumbnail.file.optInt("id", 0) < 0)
+        ) return null
+        val width = video.optInt("width", 0)
+        val height = video.optInt("height", 0)
+        val duration = video.optLong("duration", 0L)
+        if (width < 0 || height < 0 || duration < 0L) return null
+        return Media(
+            file = videoFile,
+            width = width,
+            height = height,
+            mimeType = video.optString("mime_type", "").lowercase(Locale.ROOT),
+            fileName = video.optString("file_name", "").orEmpty(),
+            minithumbnail = video.optJSONObject("minithumbnail"),
+            thumbnail = thumbnail,
+            kind = MediaKind.VIDEO,
+            duration = duration,
+            supportsStreaming = video.optBoolean("supports_streaming", false),
+        )
+    }
+
+    /** Null/omitted thumbnails are valid; malformed non-null thumbnails are not absent media. */
+    private fun readThumbnail(container: JSONObject): ThumbnailResult {
+        val value = container.opt("thumbnail")
+        if (value == null || value == JSONObject.NULL) return ThumbnailResult(null, valid = true)
+        val thumbnail = container.optJSONObject("thumbnail") ?: return ThumbnailResult(null, false)
+        val file = thumbnail.optJSONObject("file") ?: return ThumbnailResult(null, false)
+        return ThumbnailResult(
+            ThumbnailSource(
+                file = file,
+                width = thumbnail.optInt("width", 0),
+                height = thumbnail.optInt("height", 0),
+            ),
+            valid = true,
         )
     }
 
@@ -203,6 +265,11 @@ internal object TdlibMessageMapper {
         val height: Int,
     )
 
+    private data class ThumbnailResult(
+        val source: ThumbnailSource?,
+        val valid: Boolean,
+    )
+
     private data class Media(
         val file: JSONObject,
         val width: Int,
@@ -211,6 +278,9 @@ internal object TdlibMessageMapper {
         val fileName: String = "",
         val minithumbnail: JSONObject? = null,
         val thumbnail: ThumbnailSource? = null,
+        val kind: MediaKind = MediaKind.PHOTO,
+        val duration: Long = 0L,
+        val supportsStreaming: Boolean = false,
     )
 }
 
@@ -278,9 +348,11 @@ internal fun hasCompleteGalleryIdentity(item: MediaItemEntity): Boolean {
 internal fun isGalleryMessage(message: JSONObject): Boolean {
     val content = message.optJSONObject("content") ?: return false
     return when (content.optString("@type", "")) {
-        "messagePhoto" -> true
+        "messagePhoto", "messageVideo" -> true
         "messageDocument" -> content.optJSONObject("document")
-            ?.optString("mime_type", "")?.lowercase(Locale.ROOT)?.startsWith("image/") == true
+            ?.optString("mime_type", "")?.lowercase(Locale.ROOT)?.let {
+                it.startsWith("image/") || it.startsWith("video/")
+            } == true
         else -> false
     }
 }
@@ -291,7 +363,6 @@ private val knownNonGalleryContentTypes = setOf(
     "messageRichMessage",
     "messageAnimation",
     "messageAudio",
-    "messageVideo",
     "messageVideoNote",
     "messageVoiceNote",
     "messageSticker",
@@ -327,7 +398,8 @@ internal fun isKnownNonGalleryMessage(message: JSONObject): Boolean {
     if (type == "messageDocument") {
         val document = content.optJSONObject("document") ?: return false
         val mimeType = document.optString("mime_type", "").lowercase(Locale.ROOT)
-        return mimeType.isNotBlank() && !mimeType.startsWith("image/")
+        return mimeType.isNotBlank() && !mimeType.startsWith("image/") &&
+            !mimeType.startsWith("video/")
     }
     // Unknown and newer content types fail closed; they are not deletion proof.
     return type in knownNonGalleryContentTypes

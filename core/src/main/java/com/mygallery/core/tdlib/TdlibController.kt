@@ -1,8 +1,10 @@
 package com.mygallery.core.tdlib
 
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.MediaKind
 import com.mygallery.core.domain.PortableArchiveReference
 import kotlinx.coroutines.flow.StateFlow
+import java.io.File
 
 enum class TdlibStatus {
     IDLE,
@@ -26,7 +28,7 @@ data class TdlibState(
     val message: String? = null,
 )
 
-/** The two independently downloadable sources needed by one visible grid tile. */
+/** The independently downloadable sources needed by one visible grid tile. */
 data class VisibleMediaDownload(
     val mediaId: String,
     val fullFileId: Int = 0,
@@ -40,6 +42,8 @@ data class VisibleMediaDownload(
     /** TDLib remote.id values used only for getRemoteFile resolution. */
     val fullRemoteFileId: String = "",
     val thumbnailRemoteFileId: String = "",
+    /** Videos contribute only their thumbnail to the scrolling download window. */
+    val kind: MediaKind = MediaKind.PHOTO,
 )
 
 enum class ChannelSyncStatus {
@@ -155,6 +159,52 @@ interface TdlibController {
         ) && isDownloadableRemoteId(item.remoteFileId) ->
             downloadOriginalByRemoteId(item.remoteFileId)
         else -> null
+    }
+
+    /** Downloads a complete original while reporting a normalized 0..1 progress value. */
+    suspend fun downloadOriginalWithProgress(
+        item: MediaItem,
+        onProgress: (Float) -> Unit,
+    ): String? {
+        onProgress(0f)
+        val path = downloadOriginal(item)
+        onProgress(if (path == null) 0f else 1f)
+        return path
+    }
+
+    /**
+     * Resolves a ready range for streaming. The default keeps lightweight implementations
+     * functional by reading a complete original; Android overrides this with TDLib ranges.
+     */
+    suspend fun downloadOriginalRange(
+        item: MediaItem,
+        offset: Long,
+        limit: Long,
+        onProgress: (Float) -> Unit = {},
+    ): TdlibFileRange? {
+        require(offset >= 0L && limit > 0L) { "A non-negative offset and positive limit are required." }
+        val path = downloadOriginalWithProgress(item, onProgress) ?: return null
+        val file = File(path)
+        val fileSize = file.length()
+        if (!file.isFile || fileSize <= 0L || offset > fileSize ||
+            item.byteCount > 0L && fileSize != item.byteCount
+        ) return null
+        val readyBytes = limit.coerceAtMost(fileSize - offset)
+        return TdlibFileRange(
+            path = path,
+            offset = offset,
+            readyBytes = readyBytes,
+            fileSize = fileSize,
+            completed = true,
+        )
+    }
+
+    /**
+     * Cancels one active player download without waiting for the cache-cleanup mutex.
+     * Implementations must retain request ownership until native cancellation is confirmed.
+     */
+    fun cancelPlayerDownload(item: MediaItem) {
+        throw UnsupportedOperationException("Player download cancellation is not available.")
     }
 
     /**

@@ -152,4 +152,23 @@
     <string name="ambient_frame_paused">Slideshow paused — connect a charger</string>
     <string name="ambient_frame_empty_title">No photos for Ambient frame</string>
     <string name="ambient_frame_empty_message">Add photos to your gallery, then return while charging.</string>
+    <string name="cancel_download">Cancel download</string>
+    <string name="close_video">Close video</string>
+    <string name="downloading_video">Downloading video… %1$d%%</string>
+    <string name="exit_fullscreen_video">Exit fullscreen video</string>
+    <string name="fullscreen_video">Fullscreen video</string>
+    <string name="mute_video">Mute video</string>
+    <string name="unmute_video">Unmute video</string>
+    <string name="pause_video">Pause video</string>
+    <string name="play_video">Play video</string>
+    <string name="rotate_video">Rotate video</string>
+    <string name="share_video">Share video</string>
+    <string name="save_video">Save video to Movies</string>
+    <string name="video_cancel_failed">Couldn’t cancel the video download. Try again.</string>
+    <string name="video_download_failed">Couldn’t download the video. Your cached gallery is unchanged.</string>
+    <string name="video_download_unavailable">The video is not available on this device. Try again online.</string>
+    <string name="video_playback_failed">Couldn’t play this video. Try downloading it again.</string>
+    <string name="info_video_title">Video information</string>
+    <string name="info_duration">Duration</string>
+    <string name="detail_video_title">Video</string>
 </resources>

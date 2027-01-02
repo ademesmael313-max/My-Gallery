@@ -21,6 +21,7 @@ data class CloudMetadataEntity(
     val kind: MediaKind,
     @ColumnInfo(name = "remote_id") val remoteFileId: String = "",
     @ColumnInfo(name = "thumbnail_remote_id") val thumbnailRemoteFileId: String = "",
+    val duration: Long = 0L,
 )
 
 fun CloudMetadataEntity.toCloudTimelineMetadata(): TimelineMetadata = TimelineMetadata(
@@ -38,4 +39,5 @@ fun CloudMetadataEntity.toCloudTimelineMetadata(): TimelineMetadata = TimelineMe
     thumbnailFileId = thumbnailFileId,
     thumbnailDownloadState = thumbnailDownloadState,
     kind = kind,
+    duration = duration,
 )

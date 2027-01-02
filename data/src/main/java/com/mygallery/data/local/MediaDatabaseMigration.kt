@@ -476,6 +476,20 @@ val MIGRATION_10_11 = object : Migration(10, 11) {
     }
 }
 
+/** Adds video metadata without rebuilding rows or changing existing photo/local state. */
+val MIGRATION_11_12 = object : Migration(11, 12) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL(
+            "ALTER TABLE `media_items` ADD COLUMN `duration` INTEGER NOT NULL DEFAULT 0",
+        )
+        database.execSQL(
+            "ALTER TABLE `media_items` ADD COLUMN `supports_streaming` INTEGER NOT NULL DEFAULT 0",
+        )
+        // Duration/streaming are filled by the next complete channel reconciliation. In
+        // particular, older video documents do not need a destructive backfill here.
+    }
+}
+
 val MIGRATION_9_10 = object : Migration(9, 10) {
     override fun migrate(database: SupportSQLiteDatabase) {
         database.execSQL(

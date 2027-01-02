@@ -216,12 +216,12 @@ interface MediaDao {
     fun observeItemWithAccess(id: String, includeLocked: Boolean): Flow<MediaItemEntity?>
 
     /** Lightweight dates and stable IDs let the timeline address unloaded Paging placeholders. */
-    @Query("SELECT id, message_id, taken_at, kind FROM media_items WHERE is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) ORDER BY taken_at DESC, message_id DESC")
+    @Query("SELECT id, message_id, taken_at, kind, duration FROM media_items WHERE is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) ORDER BY taken_at DESC, message_id DESC")
     fun observeTimelineMetadata(): Flow<List<TimelineMetadataEntity>>
 
     /** Cloud state updates independently of the timeline's date grouping. */
     @Query(
-        "SELECT id, message_id, taken_at, kind, local_path, download_state, remote_file_id, remote_id, tdlib_file_id, " +
+        "SELECT id, message_id, taken_at, kind, duration, local_path, download_state, remote_file_id, remote_id, tdlib_file_id, " +
             "thumbnail_path, thumbnail_remote_file_id, thumbnail_remote_id, thumbnail_file_id, thumbnail_download_state " +
             "FROM media_items WHERE is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) ORDER BY taken_at DESC, message_id DESC",
     )
@@ -229,7 +229,7 @@ interface MediaDao {
 
     /** Discovery opts into miniature bytes; the regular timeline stream stays lightweight. */
     @Query(
-        "SELECT id, message_id, taken_at, kind, local_path, download_state, remote_file_id, remote_id, tdlib_file_id, " +
+        "SELECT id, message_id, taken_at, kind, duration, local_path, download_state, remote_file_id, remote_id, tdlib_file_id, " +
             "thumbnail_path, thumbnail_remote_file_id, thumbnail_remote_id, thumbnail_file_id, thumbnail_download_state, minithumbnail " +
             "FROM media_items WHERE is_locked = 0 AND trashed_at = 0 AND (capsule_until <= (CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))) ORDER BY taken_at DESC, message_id DESC",
     )

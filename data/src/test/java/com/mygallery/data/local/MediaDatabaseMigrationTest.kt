@@ -40,6 +40,21 @@ class MediaDatabaseMigrationTest {
         assertTrue(recoveryInsert.contains("`duplicate_of_id`"))
     }
 
+    @Test
+    fun `v12 additively adds video duration and streaming metadata`() {
+        val statements = recordStatements { MIGRATION_11_12.migrate(it) }
+
+        assertEquals(11, MIGRATION_11_12.startVersion)
+        assertEquals(12, MIGRATION_11_12.endVersion)
+        assertEquals(2, statements.size)
+        val sql = statements.joinToString("\n")
+        assertTrue(sql.contains("ALTER TABLE `media_items` ADD COLUMN `duration` INTEGER NOT NULL DEFAULT 0"))
+        assertTrue(sql.contains("ALTER TABLE `media_items` ADD COLUMN `supports_streaming` INTEGER NOT NULL DEFAULT 0"))
+        assertTrue(statements.none { it.contains("DROP TABLE") })
+        assertTrue(statements.none { it.contains("INSERT INTO") })
+        assertTrue(statements.none { it.contains("DELETE FROM") })
+    }
+
     private fun recordStatements(migrate: (SupportSQLiteDatabase) -> Unit): List<String> {
         val statements = mutableListOf<String>()
         val database = Proxy.newProxyInstance(

@@ -22,6 +22,7 @@ data class DiscoveryMetadataEntity(
     val kind: MediaKind,
     @ColumnInfo(name = "remote_id") val remoteFileId: String = "",
     @ColumnInfo(name = "thumbnail_remote_id") val thumbnailRemoteFileId: String = "",
+    val duration: Long = 0L,
 )
 
 fun DiscoveryMetadataEntity.toDiscoveryTimelineMetadata(): TimelineMetadata = TimelineMetadata(
@@ -40,4 +41,5 @@ fun DiscoveryMetadataEntity.toDiscoveryTimelineMetadata(): TimelineMetadata = Ti
     thumbnailDownloadState = thumbnailDownloadState,
     minithumbnail = minithumbnail,
     kind = kind,
+    duration = duration,
 )

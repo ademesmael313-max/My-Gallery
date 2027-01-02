@@ -19,7 +19,7 @@ import androidx.room.TypeConverters
         FaceCorrectionEntity::class,
         FaceIndexStateEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 @TypeConverters(MediaTypeConverters::class)

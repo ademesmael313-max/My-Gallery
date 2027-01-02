@@ -74,6 +74,10 @@ data class MediaItemEntity(
     @ColumnInfo(name = "remote_id", defaultValue = "''") val remoteFileId: String = "",
     @ColumnInfo(name = "thumbnail_remote_id", defaultValue = "''")
     val thumbnailRemoteFileId: String = "",
+    /** TDLib duration is expressed in seconds; zero is used for unknown/legacy values. */
+    @ColumnInfo(name = "duration", defaultValue = "0") val duration: Long = 0L,
+    @ColumnInfo(name = "supports_streaming", defaultValue = "0")
+    val supportsStreaming: Boolean = false,
 )
 
 /** One verified full or thumbnail download update, keyed by stable row and remote identity. */
@@ -130,6 +134,8 @@ fun MediaItemEntity.toMediaItem(): MediaItem = MediaItem(
     smartNextAttemptAt = smartNextAttemptAt,
     smartError = smartError,
     capsuleUntil = capsuleUntil,
+    duration = duration,
+    supportsStreaming = supportsStreaming,
 )
 
 /** Compares portable-owned state while allowing smart-index bookkeeping to advance locally. */
@@ -188,6 +194,8 @@ fun MediaItem.toEntity(): MediaItemEntity = MediaItemEntity(
     smartNextAttemptAt = smartNextAttemptAt,
     smartError = smartError,
     capsuleUntil = capsuleUntil,
+    duration = duration,
+    supportsStreaming = supportsStreaming,
 )
 
 /**
@@ -436,6 +444,16 @@ internal fun MediaItemEntity.withPreservedDownload(
         thumbnailFileId = effectiveThumbnailFileId,
         thumbnailRemoteUniqueId = effectiveThumbnailRemoteUniqueId,
         thumbnailRemoteFileId = effectiveThumbnailRemoteFileId,
+        duration = when {
+            kind != MediaKind.VIDEO -> 0L
+            duration != 0L || fullFileChanged -> duration
+            else -> previous.duration
+        },
+        supportsStreaming = when {
+            kind != MediaKind.VIDEO -> false
+            fullFileChanged -> supportsStreaming
+            else -> supportsStreaming || previous.supportsStreaming
+        },
         fileName = if (resetSmartIndex) fileName else fileName.ifEmpty { previous.fileName },
         // Library decisions and on-device indexes belong to the local user, not TDLib updates.
         // Native album membership comes from TDLib; retain it only when a refresh omits it.

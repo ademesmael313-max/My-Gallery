@@ -6,6 +6,7 @@ import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.people.FaceIndexingController
 import com.mygallery.core.tdlib.ChannelSyncState
 import com.mygallery.core.tdlib.TdlibController
+import com.mygallery.core.tdlib.TdlibFileRange
 import com.mygallery.core.tdlib.TdlibState
 import com.mygallery.core.tdlib.VisibleMediaDownload
 import com.mygallery.core.tdlib.SavedMessagesArchive
@@ -111,6 +112,8 @@ class AndroidTdlibController @Inject constructor(
     internal val downloadStateLock = Any()
     internal val downloadRequested = ConcurrentHashMap<Int, Boolean>()
     internal val activeDownloadRequests = ConcurrentHashMap<Int, Long>()
+    internal val activeDownloadRangeRequests = ConcurrentHashMap<Int, Long>()
+    internal val activeDownloadRangeSpecs = ConcurrentHashMap<Long, TdlibRangeRequest>()
     internal val activeDownloadMedia = ConcurrentHashMap<Long, String>()
     internal val activeDownloadFileIds = ConcurrentHashMap<Long, Int>()
     internal val cancellingDownloadRequests = ConcurrentHashMap<Long, Boolean>()
@@ -125,6 +128,8 @@ class AndroidTdlibController @Inject constructor(
     internal val refreshAttemptedMediaIds = ConcurrentHashMap<String, Boolean>()
     internal val downloadKinds = ConcurrentHashMap<Int, DownloadKind>()
     internal val failedDownloads = ConcurrentHashMap<Int, Boolean>()
+    /** Progress callbacks are owned by one direct download request, never by a file ID alone. */
+    internal val downloadProgressCallbacks = ConcurrentHashMap<Long, (Float) -> Unit>()
 
     // Public contract delegates to the responsibility-specific internal handlers.
     override fun start() = startImpl()
@@ -167,6 +172,17 @@ class AndroidTdlibController @Inject constructor(
     ) = deleteChannelMessagesImpl(chatId, messageIds)
     override suspend fun downloadOriginal(fileId: Int): String? = downloadOriginalImpl(fileId)
     override suspend fun downloadOriginal(item: MediaItem): String? = downloadOriginalImpl(item)
+    override suspend fun downloadOriginalWithProgress(
+        item: MediaItem,
+        onProgress: (Float) -> Unit,
+    ): String? = downloadOriginalWithProgressImpl(item, onProgress)
+    override fun cancelPlayerDownload(item: MediaItem) = cancelPlayerDownloadImpl(item)
+    override suspend fun downloadOriginalRange(
+        item: MediaItem,
+        offset: Long,
+        limit: Long,
+        onProgress: (Float) -> Unit,
+    ): TdlibFileRange? = downloadOriginalRangeImpl(item, offset, limit, onProgress)
     override suspend fun downloadOriginalByRemoteId(
         remoteFileId: String,
     ): String? = downloadOriginalByRemoteIdImpl(remoteFileId)

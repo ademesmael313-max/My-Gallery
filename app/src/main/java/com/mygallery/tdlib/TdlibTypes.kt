@@ -54,6 +54,8 @@ internal class TdlibRequestException(
 internal const val PAGE_SIZE = 50
 internal const val PHOTO_FILTER = "searchMessagesFilterPhoto"
 internal const val DOCUMENT_FILTER = "searchMessagesFilterDocument"
+internal const val VIDEO_FILTER = "searchMessagesFilterVideo"
+internal val CHANNEL_HISTORY_FILTERS = listOf(PHOTO_FILTER, DOCUMENT_FILTER, VIDEO_FILTER)
 internal const val MAX_SAVED_HISTORY_PAGES = 100
 internal const val MAX_DOWNLOAD_CANCELLATION_ROUNDS = 16
 internal const val DOWNLOAD_LOCK_TIMEOUT_MS = 30_000L

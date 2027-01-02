@@ -1,5 +1,6 @@
 package com.mygallery.core.tdlib
 
+import com.mygallery.core.domain.MediaKind
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -14,6 +15,24 @@ class VisibleDownloadPolicyTest {
 
         assertEquals(setOf(2, 5, 6), visibleFileIds(next))
         assertEquals(setOf(1, 3, 4), offscreenFileIds(previous, next))
+    }
+
+    @Test
+    fun `video scrolling window contains only thumbnail ids`() {
+        val video = VisibleMediaDownload(
+            mediaId = "video",
+            fullFileId = 20,
+            thumbnailFileId = 21,
+            kind = MediaKind.VIDEO,
+        )
+        val photo = VisibleMediaDownload(
+            mediaId = "photo",
+            fullFileId = 22,
+            thumbnailFileId = 23,
+        )
+
+        assertEquals(setOf(21, 22, 23), visibleFileIds(listOf(video, photo)))
+        assertEquals(setOf(20), offscreenFileIds(setOf(20, 21, 22, 23), listOf(video, photo)))
     }
 
     @Test
