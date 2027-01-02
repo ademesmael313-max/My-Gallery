@@ -313,4 +313,164 @@ class TdlibMessageMapperTest {
         assertTrue(isGalleryMessage(uppercaseImage))
         assertFalse(isKnownNonGalleryMessage(uppercaseImage))
     }
+
+    @Test
+    fun `channel history includes native videos and video documents`() {
+        assertEquals(
+            listOf(PHOTO_FILTER, DOCUMENT_FILTER, VIDEO_FILTER),
+            CHANNEL_HISTORY_FILTERS,
+        )
+        assertEquals("searchMessagesFilterVideo", VIDEO_FILTER)
+    }
+
+    @Test
+    fun `message video maps file metadata thumbnail miniature and caption`() {
+        val message = JSONObject(
+            """
+            {
+              "chat_id": -100123,
+              "id": 52,
+              "date": 1767225600,
+              "content": {
+                "@type": "messageVideo",
+                "caption": {"text": "A channel video"},
+                "video": {
+                  "duration": 93,
+                  "width": 1920,
+                  "height": 1080,
+                  "file_name": "channel.mp4",
+                  "mime_type": "VIDEO/MP4",
+                  "supports_streaming": true,
+                  "minithumbnail": {"width": 20, "height": 12, "data": "bWluaQ=="},
+                  "thumbnail": {
+                    "width": 320,
+                    "height": 180,
+                    "file": {
+                      "id": 8,
+                      "size": 2000,
+                      "remote": {"id": "video-thumb-remote", "unique_id": "video-thumb-unique"},
+                      "local": {"is_downloading_completed": true, "path": "/tmp/video-thumb.jpg"}
+                    }
+                  },
+                  "video": {
+                    "id": 9,
+                    "size": 123456,
+                    "remote": {"id": "video-remote", "unique_id": "video-unique"},
+                    "local": {"is_downloading_completed": true, "path": "/tmp/channel.mp4"}
+                  }
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+
+        val item = TdlibMessageMapper.toMediaItem(message)!!
+
+        assertEquals(com.mygallery.core.domain.MediaKind.VIDEO, item.kind)
+        assertEquals(93L, item.duration)
+        assertTrue(item.supportsStreaming)
+        assertEquals(1920, item.width)
+        assertEquals(1080, item.height)
+        assertEquals("video/mp4", item.mimeType)
+        assertEquals("channel.mp4", item.fileName)
+        assertEquals(123456L, item.byteCount)
+        assertEquals("A channel video", item.caption)
+        assertEquals("bWluaQ==", item.minithumbnail)
+        assertEquals(20, item.minithumbnailWidth)
+        assertEquals(12, item.minithumbnailHeight)
+        assertEquals(8, item.thumbnailFileId)
+        assertEquals("video-thumb-unique", item.thumbnailRemoteUniqueId)
+        assertEquals("video-thumb-remote", item.thumbnailRemoteFileId)
+        assertEquals("/tmp/video-thumb.jpg", item.thumbnailPath)
+        assertEquals(320, item.thumbnailWidth)
+        assertEquals(180, item.thumbnailHeight)
+        assertEquals(9, item.tdlibFileId)
+        assertEquals("video-unique", item.remoteUniqueId)
+        assertEquals("video-remote", item.remoteFileId)
+        assertEquals("/tmp/channel.mp4", item.localPath)
+        assertFalse(item.isCompressedPhoto)
+        assertTrue(hasCompleteGalleryIdentity(item))
+        assertTrue(isGalleryMessage(message))
+        assertFalse(isKnownNonGalleryMessage(message))
+    }
+
+    @Test
+    fun `video documents are gallery media and retain optional video metadata`() {
+        val message = JSONObject(
+            """
+            {
+              "chat_id": -100123,
+              "id": 53,
+              "content": {
+                "@type": "messageDocument",
+                "caption": {"text": "Original upload"},
+                "document": {
+                  "mime_type": "VIDEO/WEBM",
+                  "file_name": "original.webm",
+                  "duration": 17,
+                  "width": 640,
+                  "height": 360,
+                  "supports_streaming": true,
+                  "minithumbnail": {"width": 16, "height": 9, "data": "bWluaQ=="},
+                  "thumbnail": {
+                    "width": 320,
+                    "height": 180,
+                    "file": {
+                      "id": 10,
+                      "remote": {"id": "video-doc-thumb", "unique_id": "video-doc-thumb-unique"}
+                    }
+                  },
+                  "document": {
+                    "id": 11,
+                    "size": 9876,
+                    "remote": {"id": "video-doc-remote", "unique_id": "video-doc-unique"}
+                  }
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+
+        val item = TdlibMessageMapper.toMediaItem(message)!!
+
+        assertEquals(com.mygallery.core.domain.MediaKind.VIDEO, item.kind)
+        assertEquals("video/webm", item.mimeType)
+        assertEquals(17L, item.duration)
+        assertEquals(640, item.width)
+        assertEquals(360, item.height)
+        assertTrue(item.supportsStreaming)
+        assertEquals(9876L, item.byteCount)
+        assertEquals("Original upload", item.caption)
+        assertEquals(10, item.thumbnailFileId)
+        assertEquals(11, item.tdlibFileId)
+        assertTrue(hasCompleteGalleryIdentity(item))
+        assertTrue(isGalleryMessage(message))
+        assertFalse(isKnownNonGalleryMessage(message))
+    }
+
+    @Test
+    fun `video payloads are protected while other documents stay non gallery`() {
+        val malformedVideo = JSONObject(
+            """{"content":{"@type":"messageVideo","video":{}}}""",
+        )
+        val videoDocument = JSONObject(
+            """{"content":{"@type":"messageDocument","document":{"mime_type":"video/mp4"}}}""",
+        )
+        val pdf = JSONObject(
+            """{"content":{"@type":"messageDocument","document":{"mime_type":"application/pdf"}}}""",
+        )
+        val videoNote = JSONObject(
+            """{"content":{"@type":"messageVideoNote"}}""",
+        )
+
+        assertNull(TdlibMessageMapper.toMediaItem(malformedVideo))
+        assertTrue(isGalleryMessage(malformedVideo))
+        assertFalse(isKnownNonGalleryMessage(malformedVideo))
+        assertTrue(isGalleryMessage(videoDocument))
+        assertFalse(isKnownNonGalleryMessage(videoDocument))
+        assertFalse(isGalleryMessage(pdf))
+        assertTrue(isKnownNonGalleryMessage(pdf))
+        assertFalse(isGalleryMessage(videoNote))
+        assertTrue(isKnownNonGalleryMessage(videoNote))
+    }
 }

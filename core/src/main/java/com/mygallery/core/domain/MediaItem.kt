@@ -67,6 +67,10 @@ data class MediaItem(
     val remoteFileId: String = "",
     /** TDLib remote.id for the thumbnail variant. */
     val thumbnailRemoteFileId: String = "",
+    /** TDLib video duration in seconds; zero means unknown. */
+    val duration: Long = 0L,
+    /** Whether TDLib expects this video to be streamed rather than downloaded whole. */
+    val supportsStreaming: Boolean = false,
 )
 
 data class TimelineMetadata(
@@ -85,4 +89,6 @@ data class TimelineMetadata(
     val kind: MediaKind = MediaKind.PHOTO,
     val remoteFileId: String = "",
     val thumbnailRemoteFileId: String = "",
+    /** Video duration in seconds, retained in lightweight timeline placeholders. */
+    val duration: Long = 0L,
 )

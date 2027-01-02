@@ -10,6 +10,7 @@ data class TimelineMetadataEntity(
     @ColumnInfo(name = "message_id") val messageId: Long,
     @ColumnInfo(name = "taken_at") val takenAt: Long,
     val kind: MediaKind = MediaKind.PHOTO,
+    val duration: Long = 0L,
 )
 
 fun TimelineMetadataEntity.toTimelineMetadata(): TimelineMetadata = TimelineMetadata(
@@ -17,4 +18,5 @@ fun TimelineMetadataEntity.toTimelineMetadata(): TimelineMetadata = TimelineMeta
     messageId = messageId,
     takenAt = takenAt,
     kind = kind,
+    duration = duration,
 )

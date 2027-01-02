@@ -185,6 +185,7 @@ fun TimelineMetadata.toPlaceholderMedia(): MediaItem = MediaItem(
     thumbnailRemoteFileId = thumbnailRemoteFileId,
     thumbnailFileId = thumbnailFileId,
     thumbnailDownloadState = thumbnailDownloadState,
+    duration = duration,
     isPlaceholder = true,
 )
 
@@ -204,6 +205,7 @@ fun MediaItem.toTimelineMetadata(): TimelineMetadata = TimelineMetadata(
     thumbnailDownloadState = thumbnailDownloadState,
     minithumbnail = minithumbnail,
     kind = kind,
+    duration = duration,
 )
 
 fun localDate(timestamp: Long, zone: ZoneId): LocalDate =

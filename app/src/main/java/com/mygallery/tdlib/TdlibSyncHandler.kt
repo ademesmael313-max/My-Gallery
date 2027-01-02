@@ -90,7 +90,7 @@ internal suspend fun AndroidTdlibController.reconcileChannelImpl() {
                 status = ChannelSyncStatus.SYNCING,
                 chatId = accessibleChatId,
                 indexedCount = mediaDao.count(),
-                message = "Indexing channel photos and image documents…",
+                message = "Indexing channel photos, videos, and documents…",
             )
             syncHistory(id, accessibleChatId)
             // Backfill migrated backup rows only after the channel rows have been verified.
@@ -183,7 +183,10 @@ internal suspend fun AndroidTdlibController.ensureChannelAccess(id: Int, invite:
 }
 
 internal suspend fun AndroidTdlibController.syncHistory(id: Int, chatId: Long) {
-    val filters = listOf(PHOTO_FILTER, DOCUMENT_FILTER)
+    // DOCUMENT_FILTER also covers original video/* documents; VIDEO_FILTER covers
+    // TDLib messageVideo objects. Adding a filter invalidates an older two-filter pass,
+    // so existing installations automatically perform a fresh full-history pass.
+    val filters = CHANNEL_HISTORY_FILTERS
     val existing = mediaDao.reconciliationPass(chatId)
     val existingCursors = if (existing == null) {
         emptyList()
