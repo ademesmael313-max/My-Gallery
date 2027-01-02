@@ -1,6 +1,7 @@
 package com.mygallery.core.tdlib
 
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.MediaKind
 import com.mygallery.core.domain.PortableArchiveReference
 import kotlinx.coroutines.flow.StateFlow
 
@@ -26,7 +27,7 @@ data class TdlibState(
     val message: String? = null,
 )
 
-/** The two independently downloadable sources needed by one visible grid tile. */
+/** The independently downloadable sources needed by one visible grid tile. */
 data class VisibleMediaDownload(
     val mediaId: String,
     val fullFileId: Int = 0,
@@ -40,6 +41,8 @@ data class VisibleMediaDownload(
     /** TDLib remote.id values used only for getRemoteFile resolution. */
     val fullRemoteFileId: String = "",
     val thumbnailRemoteFileId: String = "",
+    /** Videos contribute only their thumbnail to the scrolling download window. */
+    val kind: MediaKind = MediaKind.PHOTO,
 )
 
 enum class ChannelSyncStatus {

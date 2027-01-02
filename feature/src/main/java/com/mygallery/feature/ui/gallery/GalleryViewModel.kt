@@ -99,6 +99,7 @@ class GalleryViewModel @Inject constructor(
                     thumbnailRemoteUniqueId = item.thumbnailRemoteUniqueId,
                     fullRemoteFileId = item.remoteFileId,
                     thumbnailRemoteFileId = item.thumbnailRemoteFileId,
+                    kind = item.kind,
                 )
             },
         )

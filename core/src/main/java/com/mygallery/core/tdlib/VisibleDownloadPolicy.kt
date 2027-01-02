@@ -1,9 +1,17 @@
 package com.mygallery.core.tdlib
 
+import com.mygallery.core.domain.MediaKind
+
 /** Pure policy for the bounded download window supplied by the lazy grid. */
+private fun downloadFileIds(item: VisibleMediaDownload): List<Int> = buildList {
+    // A video's original is fetched explicitly by the player/share action. Scrolling must
+    // never turn the visible grid into a full-video download queue.
+    if (item.kind != MediaKind.VIDEO) add(item.fullFileId)
+    add(item.thumbnailFileId)
+}.filter { it > 0 }
+
 fun visibleFileIds(items: List<VisibleMediaDownload>): Set<Int> = items
-    .flatMap { item -> listOf(item.fullFileId, item.thumbnailFileId) }
-    .filter { it > 0 }
+    .flatMap(::downloadFileIds)
     .toSet()
 
 fun offscreenFileIds(previous: Set<Int>, next: List<VisibleMediaDownload>): Set<Int> =
@@ -22,9 +30,7 @@ fun withoutAmbiguousFileIds(items: List<VisibleMediaDownload>): List<VisibleMedi
         first.takeIf { duplicates.all { duplicate -> duplicate == first } }
     }
     val owners = distinctItems.flatMap { item ->
-        listOf(item.fullFileId, item.thumbnailFileId)
-            .filter { it > 0 }
-            .map { fileId -> fileId to item.mediaId }
+        downloadFileIds(item).map { fileId -> fileId to item.mediaId }
     }.groupBy({ it.first }, { it.second })
     val ambiguous = owners.filter { (_, mediaIds) -> mediaIds.toSet().size > 1 }.keys
     return distinctItems.filterNot { item ->

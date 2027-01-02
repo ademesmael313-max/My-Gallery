@@ -131,8 +131,7 @@ fun TimelineGrid(
     val timelineMetadata = remember(sourceMetadata, monthFilter) {
         monthFilter?.let { filter ->
             sourceMetadata.filter { item ->
-                item.kind == MediaKind.PHOTO &&
-                    YearMonth.from(Instant.ofEpochMilli(item.takenAt).atZone(ZoneId.systemDefault())) == filter
+                YearMonth.from(Instant.ofEpochMilli(item.takenAt).atZone(ZoneId.systemDefault())) == filter
             }
         } ?: sourceMetadata
     }
@@ -367,15 +366,23 @@ fun TimelineGrid(
                                                 .background(MaterialTheme.colorScheme.surfaceVariant),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Photo,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            CloudStatusRing(
-                                                item = item,
-                                                modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
-                                            )
+                                            if (item.kind == MediaKind.VIDEO) {
+                                                MediaImage(
+                                                    item = item,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    showCloudStatus = true,
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Default.Photo,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                CloudStatusRing(
+                                                    item = item,
+                                                    modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
+                                                )
+                                            }
                                         }
                                     } else {
                                         TimelineTileContent(

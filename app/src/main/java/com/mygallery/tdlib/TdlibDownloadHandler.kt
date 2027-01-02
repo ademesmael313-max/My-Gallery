@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import android.util.Log
 import com.mygallery.core.domain.DownloadState
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.MediaKind
 import com.mygallery.core.tdlib.isExpectedRemoteFile
 import com.mygallery.core.tdlib.isExpectedRemoteUniqueFile
 import com.mygallery.core.tdlib.isDownloadableRemoteId
@@ -966,19 +967,23 @@ internal fun AndroidTdlibController.setVisibleItemsImpl(items: List<VisibleMedia
         val fullReady = item.fullPath?.let { File(it).isFile } == true
         val thumbnailReady = item.thumbnailPath?.let { File(it).isFile } == true ||
             fullReady && item.fullFileId == item.thumbnailFileId
+        // Videos are deliberately thumbnail-only in this window. Their original is
+        // downloaded by the explicit player or share/save action, not by scrolling.
+        val fullNeeded = item.kind != MediaKind.VIDEO && !fullReady
+        val thumbnailNeeded = !thumbnailReady
         val thumbnailPriority = thumbnailDownloadPriority(index)
         val fullPriority = fullDownloadPriority(index)
-        if ((!fullReady && item.fullFileId <= 0) ||
-            (!thumbnailReady && item.thumbnailFileId <= 0)
+        if ((fullNeeded && item.fullFileId <= 0) ||
+            (thumbnailNeeded && item.thumbnailFileId <= 0)
         ) {
             refreshVisibleItem(item)
         }
-        if (!thumbnailReady && item.thumbnailFileId > 0) {
+        if (thumbnailNeeded && item.thumbnailFileId > 0) {
             enqueueDownload(item.thumbnailFileId, DownloadKind.THUMBNAIL, thumbnailPriority, item)
         }
-        if (!fullReady && item.fullFileId > 0 && item.fullFileId != item.thumbnailFileId) {
+        if (fullNeeded && item.fullFileId > 0 && item.fullFileId != item.thumbnailFileId) {
             enqueueDownload(item.fullFileId, DownloadKind.FULL, fullPriority, item)
-        } else if (!fullReady && item.fullFileId > 0) {
+        } else if (fullNeeded && item.fullFileId > 0) {
             // A photo with only one size uses the same file for both stages.
             enqueueDownload(item.fullFileId, DownloadKind.FULL, fullPriority, item)
         }
@@ -1022,15 +1027,16 @@ internal fun AndroidTdlibController.refreshVisibleItem(item: VisibleMediaDownloa
                 val fullReady = item.fullPath?.let { File(it).isFile } == true
                 val thumbnailReady = item.thumbnailPath?.let { File(it).isFile } == true ||
                     fullReady && item.fullFileId == item.thumbnailFileId
+                val fullNeeded = item.kind != MediaKind.VIDEO && !fullReady
                 refreshMessageForDownload(
                     id = id,
                     chatId = item.chatId,
                     messageId = item.messageId,
                     expectedRemoteFileId = item.fullRemoteFileId.takeIf {
-                        !fullReady && it.isNotEmpty()
+                        fullNeeded && it.isNotEmpty()
                     },
                     expectedRemoteUniqueId = item.fullRemoteUniqueId.takeIf {
-                        !fullReady && it.isNotEmpty()
+                        fullNeeded && it.isNotEmpty()
                     },
                     expectedThumbnailRemoteFileId = item.thumbnailRemoteFileId.takeIf {
                         !thumbnailReady && it.isNotEmpty()

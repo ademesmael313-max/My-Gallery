@@ -53,7 +53,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.mygallery.core.domain.MediaItem
-import com.mygallery.core.domain.MediaKind
 import java.time.Instant
 import java.time.YearMonth
 import java.time.ZoneId
@@ -85,8 +84,7 @@ fun GalleryScreen(
     val monthMetadata = remember(timelineMetadata, initialMonth) {
         initialMonth?.let { filter ->
             timelineMetadata.filter { item ->
-                item.kind == MediaKind.PHOTO &&
-                    YearMonth.from(Instant.ofEpochMilli(item.takenAt).atZone(ZoneId.systemDefault())) == filter
+                YearMonth.from(Instant.ofEpochMilli(item.takenAt).atZone(ZoneId.systemDefault())) == filter
             }
         } ?: timelineMetadata
     }

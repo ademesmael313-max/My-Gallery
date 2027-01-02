@@ -11,11 +11,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +32,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.mygallery.core.domain.MediaItem
+import com.mygallery.core.domain.formatVideoDuration
 import com.mygallery.feature.R
 import com.mygallery.core.domain.MediaKind
 import java.io.File
@@ -69,14 +72,10 @@ fun MediaImage(
             )
         }
 
-        if (miniature == null) {
+        if (miniature == null && item.kind != MediaKind.VIDEO) {
             Icon(
-                imageVector = if (item.kind == MediaKind.VIDEO) {
-                    Icons.Default.PlayArrow
-                } else {
-                    Icons.Default.Photo
-                },
-                contentDescription = if (miniature == null && thumbnailPath == null && fullPath == null) {
+                imageVector = Icons.Default.Photo,
+                contentDescription = if (thumbnailPath == null && fullPath == null) {
                     description
                 } else {
                     null
@@ -115,7 +114,7 @@ fun MediaImage(
             )
         }
 
-        if (item.kind == MediaKind.VIDEO && (fullPath != null || thumbnailPath != null)) {
+        if (item.kind == MediaKind.VIDEO) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -128,6 +127,24 @@ fun MediaImage(
                     contentDescription = null,
                     tint = Color.White,
                 )
+            }
+            if (item.duration > 0L) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .background(
+                            Color.Black.copy(alpha = 0.65f),
+                            RoundedCornerShape(6.dp),
+                        )
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = formatVideoDuration(item.duration),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
             }
         }
     }

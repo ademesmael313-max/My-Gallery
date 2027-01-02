@@ -87,12 +87,32 @@ class TimelineTest {
     }
 
     @Test
+    fun `timeline retains videos alongside photos`() {
+        val video = photo("video", day, 2).copy(kind = MediaKind.VIDEO, duration = 93L)
+        val data = buildTimeline(listOf(photo("photo", 2 * day, 1), video), TimelineMode.DAY, zone)
+
+        assertEquals(2, data.tileEntryIndices.size)
+        assertEquals(
+            MediaKind.VIDEO,
+            data.entries[data.tileEntryIndices[1]].tile?.media?.kind,
+        )
+    }
+
+    @Test
     fun `metadata placeholder keeps a stable key and date without a download identity`() {
-        val placeholder = TimelineMetadata("chat:9", 9L, 1_234L).toPlaceholderMedia()
+        val placeholder = TimelineMetadata(
+            id = "chat:9",
+            messageId = 9L,
+            takenAt = 1_234L,
+            kind = MediaKind.VIDEO,
+            duration = 93L,
+        ).toPlaceholderMedia()
 
         assertEquals("chat:9", placeholder.id)
         assertEquals(1_234L, placeholder.takenAt)
         assertEquals(0, placeholder.tdlibFileId)
+        assertEquals(MediaKind.VIDEO, placeholder.kind)
+        assertEquals(93L, placeholder.duration)
         assertTrue(placeholder.isPlaceholder)
     }
 
