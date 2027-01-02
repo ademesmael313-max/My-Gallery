@@ -9,6 +9,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -257,19 +258,19 @@ private fun LoginHero(
 ) {
     val density = LocalDensity.current
     val floatDistance = with(density) { 6.dp.toPx() }
-    val transition = rememberInfiniteTransition(label = "Login hero")
-    val float by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = if (animationsEnabled) floatDistance else 0f,
-        animationSpec = if (animationsEnabled) {
-            infiniteRepeatable(
+    val float = if (animationsEnabled) {
+        val transition = rememberInfiniteTransition(label = "Login hero")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = floatDistance,
+            animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = 1800),
                 repeatMode = RepeatMode.Reverse,
-            )
-        } else {
-            snap()
-        },
-    )
+            ),
+        ).value
+    } else {
+        0f
+    }
     val iconScale by animateFloatAsState(
         targetValue = if (success) 1.55f else 1f,
         animationSpec = if (animationsEnabled) {
@@ -286,14 +287,13 @@ private fun LoginHero(
         animationSpec = if (animationsEnabled) tween(durationMillis = 360) else snap(),
     )
 
+    val iconDescription = stringResource(
+        if (success) R.string.login_success else R.string.login_app_icon_description,
+    )
     Box(
         modifier = modifier
             .size(if (compact) 112.dp else 176.dp)
-            .semantics {
-                contentDescription = stringResource(
-                    if (success) R.string.login_success else R.string.login_app_icon_description,
-                )
-            },
+            .semantics { contentDescription = iconDescription },
     ) {
         PhotoTile(
             modifier = Modifier
@@ -451,10 +451,11 @@ private fun LoginProgressBar(
             add(LoginProgressItem(LoginStep.PASSWORD, stringResource(R.string.login_progress_password)))
         }
     }
+    val description = stringResource(R.string.login_progress_description)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .semantics { contentDescription = stringResource(R.string.login_progress_description) },
+            .semantics { contentDescription = description },
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items.forEach { item ->
@@ -626,7 +627,7 @@ private fun LoginPhoneInput(
                 keyboardType = KeyboardType.Phone,
                 autoCorrectEnabled = false,
             ),
-            keyboardActions = KeyboardActions(onDone = onDone),
+            keyboardActions = KeyboardActions(onDone = { onDone() }),
             colors = loginFieldColors(hasError),
         )
     }
@@ -702,6 +703,8 @@ private fun CodeDigitsField(
     modifier: Modifier = Modifier,
 ) {
     val focusRequester = remember { FocusRequester() }
+    val codeLabel = stringResource(R.string.login_code_label)
+    val codeBoxesDescription = stringResource(R.string.login_code_boxes_description)
     LaunchedEffect(enabled) {
         if (enabled) focusRequester.requestFocus()
     }
@@ -727,7 +730,7 @@ private fun CodeDigitsField(
             .height(1.dp)
             .alpha(0f)
             .focusRequester(focusRequester)
-            .semantics { contentDescription = stringResource(R.string.login_code_label) },
+            .semantics { contentDescription = codeLabel },
     )
 
     Row(
@@ -735,7 +738,7 @@ private fun CodeDigitsField(
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .horizontalScroll(rememberScrollState())
-            .semantics { contentDescription = stringResource(R.string.login_code_boxes_description) },
+            .semantics { contentDescription = codeBoxesDescription },
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         repeat(codeLength) { index ->
@@ -788,6 +791,7 @@ private fun CodeDigitBox(
         active -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.outlineVariant
     }
+    val description = stringResource(R.string.login_code_digit, index + 1)
     Box(
         modifier = modifier
             .graphicsLayer {
@@ -805,9 +809,7 @@ private fun CodeDigitBox(
                 shape = LoginDigitShape,
             )
             .clickable(enabled = enabled, onClick = onClick)
-            .semantics {
-                contentDescription = stringResource(R.string.login_code_digit, index + 1)
-            },
+            .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -951,7 +953,7 @@ private fun LoginActionButton(
     }
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val buttonWidth by animateDpAsState(
-            targetValue = if (buttonState == LoginButtonState.IDLE) constraints.maxWidth else LoginButtonSize,
+            targetValue = if (buttonState == LoginButtonState.IDLE) maxWidth else LoginButtonSize,
             animationSpec = if (animationsEnabled) {
                 spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
@@ -969,7 +971,7 @@ private fun LoginActionButton(
             onClick = onClick,
             enabled = buttonState == LoginButtonState.IDLE && canSubmit,
             modifier = Modifier
-                .align(Alignment.CenterHorizontally)
+                .align(Alignment.Center)
                 .width(buttonWidth)
                 .height(LoginButtonSize)
                 .semantics { contentDescription = actionDescription },

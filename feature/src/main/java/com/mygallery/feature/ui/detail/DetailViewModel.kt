@@ -245,13 +245,13 @@ class DetailViewModel @Inject constructor(
         // its matching value (or a newer value after Room has confirmed it) before Room resumes.
         favoriteOverrides.update { overrides ->
             overrides.mapNotNull { (id, override) ->
-                val roomValue = stored[id] ?: return@mapNotNull override
+                val roomValue = stored[id] ?: return@mapNotNull id to override
                 when {
                     roomValue == override.value && override.pending &&
-                        !override.roomConfirmed -> override.copy(roomConfirmed = true)
+                        !override.roomConfirmed -> id to override.copy(roomConfirmed = true)
                     roomValue == override.value && !override.pending -> null
                     !override.pending && override.roomConfirmed -> null
-                    else -> override
+                    else -> id to override
                 }
             }.toMap()
         }

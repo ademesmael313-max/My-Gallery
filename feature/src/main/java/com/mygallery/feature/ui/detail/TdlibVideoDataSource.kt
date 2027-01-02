@@ -30,6 +30,9 @@ typealias TdlibRangeDownload = suspend (
     (Float) -> Unit,
 ) -> TdlibFileRange?
 
+/** Media3 defines LENGTH_UNSET as an Int; all byte positions and lengths here are Long. */
+private val LENGTH_UNSET: Long = C.LENGTH_UNSET.toLong()
+
 /** Creates independent readers for each Media3 load while retaining the verified item identity. */
 class TdlibVideoDataSourceFactory(
     private val item: MediaItem,
@@ -71,9 +74,9 @@ class TdlibVideoDataSource(
     private var currentRange: TdlibFileRange? = null
     private var currentPosition = 0L
     private var startPosition = 0L
-    private var requestedLength = C.LENGTH_UNSET
+    private var requestedLength = LENGTH_UNSET
     private var resourceSize = 0L
-    private var responseLength = C.LENGTH_UNSET
+    private var responseLength = LENGTH_UNSET
     private var generation = 0L
     private var requestInFlight = false
     private var activeScope: CoroutineScope? = null
@@ -82,7 +85,7 @@ class TdlibVideoDataSource(
     override fun open(dataSpec: DataSpec): Long {
         if (dataSpec.uri != mediaUri) throw IOException("The video URI does not match this source.")
         if (dataSpec.position < 0L ||
-            dataSpec.length < 0L && dataSpec.length != C.LENGTH_UNSET
+            dataSpec.length < 0L && dataSpec.length != LENGTH_UNSET
         ) throw IOException("Invalid video byte range.")
 
         close()
@@ -191,7 +194,7 @@ class TdlibVideoDataSource(
     }
 
     private fun initialRangeLimit(dataSpec: DataSpec): Long {
-        val requestedEnd = if (dataSpec.length == C.LENGTH_UNSET) {
+        val requestedEnd = if (dataSpec.length == LENGTH_UNSET) {
             Long.MAX_VALUE
         } else {
             saturatingAdd(dataSpec.position, dataSpec.length)
@@ -295,7 +298,7 @@ class TdlibVideoDataSource(
     private fun readReady(buffer: ByteArray, offset: Int, readLength: Int): Int? {
         synchronized(stateLock) {
             if (closed) throw IOException("Video source is closed.")
-            val requestedEnd = if (requestedLength == C.LENGTH_UNSET) {
+            val requestedEnd = if (requestedLength == LENGTH_UNSET) {
                 Long.MAX_VALUE
             } else {
                 saturatingAdd(startPosition, requestedLength)
@@ -336,7 +339,7 @@ class TdlibVideoDataSource(
     }
 
     private fun nextRangeLimit(): Long {
-        val requestedEnd = if (requestedLength == C.LENGTH_UNSET) {
+        val requestedEnd = if (requestedLength == LENGTH_UNSET) {
             Long.MAX_VALUE
         } else {
             saturatingAdd(startPosition, requestedLength)
@@ -347,8 +350,8 @@ class TdlibVideoDataSource(
     }
 
     private fun resolvedResponseLength(size: Long, position: Long, length: Long): Long {
-        if (length != C.LENGTH_UNSET) return length
-        return if (size > 0L) (size - position).coerceAtLeast(0L) else C.LENGTH_UNSET
+        if (length != LENGTH_UNSET) return length
+        return if (size > 0L) (size - position).coerceAtLeast(0L) else LENGTH_UNSET
     }
 
     @Suppress("UNUSED_PARAMETER")
@@ -374,9 +377,9 @@ class TdlibVideoDataSource(
             currentRange = null
             currentPosition = 0L
             startPosition = 0L
-            requestedLength = C.LENGTH_UNSET
+            requestedLength = LENGTH_UNSET
             resourceSize = 0L
-            responseLength = C.LENGTH_UNSET
+            responseLength = LENGTH_UNSET
             try {
                 input?.close()
             } catch (_: IOException) {

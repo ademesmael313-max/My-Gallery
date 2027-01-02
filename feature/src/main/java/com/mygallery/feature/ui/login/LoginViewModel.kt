@@ -74,7 +74,7 @@ class LoginViewModel @Inject constructor(
                 }
                 val nextCodeLength = when (step) {
                     LoginStep.CODE -> state.codeLength?.takeIf { it > 0 }
-                        ?: current.codeLength.takeIf { !stepChanged && it > 0 }
+                        ?: current.codeLength?.takeIf { !stepChanged && it > 0 }
                     else -> null
                 }
 
