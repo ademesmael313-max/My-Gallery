@@ -9,6 +9,7 @@ import com.mygallery.core.domain.MediaItem
 import com.mygallery.core.domain.MediaKind
 import com.mygallery.core.tdlib.isLegacyNumericRemoteUniqueIdentity
 import com.mygallery.core.tdlib.isValidRemoteId
+import com.mygallery.core.tdlib.isVerifiedRemoteIdRotation
 import com.mygallery.core.tdlib.isValidRemoteUniqueId
 
 @Entity(
@@ -233,6 +234,10 @@ internal fun MediaItemEntity.withPreservedDownload(
     preserveMissingIdentity: Boolean = true,
 ): MediaItemEntity {
     if (previous == null) return this
+    // A rotation is considered only for the very same gallery row. The DAO additionally checks
+    // its chat/message snapshot and all cross-row identity collisions before committing.
+    val exactGalleryRowIdentity = previous.id == id && previous.chatId == chatId &&
+        previous.messageId == messageId
     val hasIncomingFullIdentity = tdlibFileId != 0 || remoteFileId.isNotEmpty() ||
         remoteUniqueId.isNotEmpty() || !preserveMissingIdentity
     val effectiveFullFileId = if (hasIncomingFullIdentity) tdlibFileId else previous.tdlibFileId
@@ -243,12 +248,45 @@ internal fun MediaItemEntity.withPreservedDownload(
         previous.remoteUniqueId
     }
 
-    fun rejectChangedRemoteId(previousRemoteFileId: String, incomingRemoteFileId: String, variant: String) {
-        if (previousRemoteFileId.isNotEmpty() && incomingRemoteFileId.isNotEmpty() &&
-            previousRemoteFileId != incomingRemoteFileId
+    fun verifiedRemoteIdUpdate(
+        previousRemoteFileId: String,
+        incomingRemoteFileId: String,
+        previousRemoteUniqueId: String,
+        incomingRemoteUniqueId: String,
+    ): Boolean {
+        if (previousRemoteFileId == incomingRemoteFileId) return true
+        if (previousRemoteFileId.isEmpty()) {
+            return exactGalleryRowIdentity && isValidRemoteUniqueId(previousRemoteUniqueId) &&
+                previousRemoteUniqueId == incomingRemoteUniqueId &&
+                isValidRemoteId(incomingRemoteFileId)
+        }
+        return isVerifiedRemoteIdRotation(
+            previousRemoteFileId,
+            previousRemoteUniqueId,
+            incomingRemoteFileId,
+            incomingRemoteUniqueId,
+            exactGalleryRowIdentity,
+        )
+    }
+
+    fun rejectChangedRemoteId(
+        previousRemoteFileId: String,
+        incomingRemoteFileId: String,
+        previousRemoteUniqueId: String,
+        incomingRemoteUniqueId: String,
+        variant: String,
+    ) {
+        if (incomingRemoteFileId.isNotEmpty() &&
+            previousRemoteFileId != incomingRemoteFileId &&
+            !verifiedRemoteIdUpdate(
+                previousRemoteFileId,
+                incomingRemoteFileId,
+                previousRemoteUniqueId,
+                incomingRemoteUniqueId,
+            )
         ) {
             throw IllegalArgumentException(
-                "The verified $variant remote.id changed; the cached row was not changed.",
+                "The verified $variant remote.id changed without stable row verification; the cached row was not changed.",
             )
         }
     }
@@ -279,13 +317,24 @@ internal fun MediaItemEntity.withPreservedDownload(
         if (previousRemoteFileId.isNotEmpty() && !isValidRemoteId(previousRemoteFileId) ||
             incomingRemoteFileId.isNotEmpty() && !isValidRemoteId(incomingRemoteFileId)
         ) return false
-        // A verified sync may fill a blank remote.id. Once known, it must not silently change or
-        // disappear; the unique ID alone must never authorize a different download target.
-        return previousRemoteFileId.isEmpty() || incomingRemoteFileId == previousRemoteFileId
+        // A verified sync may fill a blank remote.id. A changed nonblank value is accepted only
+        // for the exact row with the same stable unique_id; all other changes clear local state.
+        return verifiedRemoteIdUpdate(
+            previousRemoteFileId,
+            incomingRemoteFileId,
+            previousRemoteUniqueId,
+            incomingRemoteUniqueId,
+        )
     }
 
     if (hasIncomingFullIdentity) {
-        rejectChangedRemoteId(previous.remoteFileId, effectiveRemoteFileId, "full-file")
+        rejectChangedRemoteId(
+            previous.remoteFileId,
+            effectiveRemoteFileId,
+            previous.remoteUniqueId,
+            effectiveRemoteUniqueId,
+            "full-file",
+        )
     }
     val sameFullFile = when {
         !hasIncomingFullIdentity -> true
@@ -323,6 +372,8 @@ internal fun MediaItemEntity.withPreservedDownload(
         rejectChangedRemoteId(
             previous.thumbnailRemoteFileId,
             effectiveThumbnailRemoteFileId,
+            previous.thumbnailRemoteUniqueId,
+            effectiveThumbnailRemoteUniqueId,
             "thumbnail",
         )
     }

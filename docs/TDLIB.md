@@ -97,12 +97,14 @@ Fresh gallery messages must provide valid values for both remote strings. Empty 
 unknown rather than permission to guess: incomplete gallery evidence is protected from deletion and
 is not downloadable until a later verified refresh supplies the identity. Sync resolves a missing
 native ID through `getRemoteFile` using a non-URL `remote.id`, and verifies both returned remote
-fields before writing. Downloads refresh the exact channel message, check the expected `unique_id`
-and `remote.id`,
-and reject malformed, ambiguous, or changed identities before issuing `downloadFile`. A changed
-nonblank `remote.id` is never silently accepted for an existing row. Sync, file-resolution, and
-reconciliation writes also require complete identities: if TDLib omits metadata that cannot be
-resolved, the cached row remains unchanged instead of being overwritten with an incomplete snapshot.
+fields before writing. Downloads refresh the exact channel message and check the expected
+`unique_id`. A changed nonblank `remote.id` is accepted only for the same gallery row/chat/message
+with the same valid stable `unique_id`; the pre-request row snapshot must still match, and all
+full/thumbnail, native, remote, and unique-ID collision checks must pass. Otherwise the cached row
+remains unchanged and the operation fails closed. Sync, file-resolution, and reconciliation writes
+also require complete identities: if TDLib omits metadata that cannot be resolved, the cached row
+remains unchanged instead of being overwritten with an incomplete snapshot. Saved Messages archive,
+backup, and portable-restore verification retain their separate exact identity and byte checks.
 
 `remote.id` may be an HTTP(S) URL. Such a value remains a valid opaque identity for matching and
 archive preservation, but it is not treated as a download target by this app. TDLib requires
@@ -155,18 +157,19 @@ through an unambiguous verified synced identity, never by treating the old value
 
 ### Focused verification status
 
-The current focused JVM runs are **113/0 core** (expanded pure-JVM audit), **38/0 data**, and
-**9/0 mapper** tests. The controller, backup manager, and portable-library manager pass narrow
+Earlier focused JVM runs were **113/0 core** (expanded pure-JVM audit), **38/0 data**, and
+**9/0 mapper** tests. The controller, backup manager, and portable-library manager passed narrow
 `kotlinc` source audits with temporary Android/WorkManager/Hilt stubs. A SQLite harness executed
 the five v10→v11 migration
 statements and verified preservation, blank initial download IDs, backfill rejection cases, concurrent
 write protection, and full/thumbnail legacy-update guards.
 
-These are not Gradle, Android, Room annotation-processing, native TDLib, or device results. The
-following remain release gates: run the module Gradle tests and Android build, validate the generated
-Room v11 schema, install the APK, upgrade a real v10 database, restart TDLib and verify `remote.id`
-resolution/downloads, exercise changed/ambiguous identity rejection, and round-trip v1/v2 archives on
-a device or emulator.
+These earlier runs are not Gradle, Android, Room annotation-processing, native TDLib, or device
+results. The changed-remote-ID regression tests added with this reconciliation still require JVM
+execution. The following remain release gates: run the module Gradle tests and Android build,
+validate the generated Room v11 schema, install the APK, upgrade a real v10 database, restart TDLib
+and verify `remote.id` resolution/downloads, exercise changed/ambiguous identity reconciliation and
+rejection, and round-trip v1/v2 archives on a device or emulator.
 
 ## Exact native build
 

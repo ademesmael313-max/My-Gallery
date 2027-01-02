@@ -27,6 +27,24 @@ fun isExpectedRemoteFile(actualRemoteId: String, expectedRemoteId: String): Bool
 fun isExpectedRemoteUniqueFile(actualUniqueId: String, expectedUniqueId: String): Boolean =
     isValidRemoteUniqueId(expectedUniqueId) && actualUniqueId == expectedUniqueId
 
+/**
+ * Returns true only for a nonblank remote.id rotation backed by the same stable unique_id and
+ * an already verified exact gallery row. Callers must still check row-wide identity collisions;
+ * this predicate is not permission to replace an arbitrary download target.
+ */
+fun isVerifiedRemoteIdRotation(
+    cachedRemoteFileId: String,
+    cachedRemoteUniqueId: String,
+    observedRemoteFileId: String,
+    observedRemoteUniqueId: String,
+    exactGalleryRowIdentity: Boolean,
+): Boolean = exactGalleryRowIdentity &&
+    cachedRemoteFileId.isNotEmpty() && observedRemoteFileId.isNotEmpty() &&
+    cachedRemoteFileId != observedRemoteFileId &&
+    isValidRemoteId(cachedRemoteFileId) && isValidRemoteId(observedRemoteFileId) &&
+    isValidRemoteUniqueId(cachedRemoteUniqueId) &&
+    isExpectedRemoteUniqueFile(observedRemoteUniqueId, cachedRemoteUniqueId)
+
 /** Verifies both parts of a TDLib RemoteFile response. */
 fun isExpectedRemoteFile(
     actualRemoteId: String,

@@ -76,6 +76,52 @@ class DownloadIdentityTest {
     }
 
     @Test
+    fun `remote id rotation requires stable identity and an exact row`() {
+        assertTrue(
+            isVerifiedRemoteIdRotation(
+                "remote-old",
+                "unique-7",
+                "remote-new",
+                "unique-7",
+                exactGalleryRowIdentity = true,
+            ),
+        )
+        assertFalse(
+            isVerifiedRemoteIdRotation(
+                "remote-old",
+                "unique-7",
+                "remote-new",
+                "unique-other",
+                exactGalleryRowIdentity = true,
+            ),
+        )
+        assertFalse(
+            isVerifiedRemoteIdRotation(
+                "remote-old",
+                "unique-7",
+                "remote-new",
+                "unique-7",
+                exactGalleryRowIdentity = false,
+            ),
+        )
+        assertFalse(
+            isVerifiedRemoteIdRotation("", "unique-7", "remote-new", "unique-7", true),
+        )
+        assertFalse(
+            isVerifiedRemoteIdRotation("remote-old", "unique-7", "", "unique-7", true),
+        )
+    }
+
+    @Test
+    fun `rotated identities cannot make full and thumbnail rows ambiguous`() {
+        validateFileIdentityMatches("row-a", "row-a", "row-a")
+        val collision = runCatching {
+            validateFileIdentityMatches("row-a", "row-b", "row-a")
+        }.exceptionOrNull()
+        assertTrue(collision is IllegalArgumentException)
+    }
+
+    @Test
     fun `remote unique ids remain opaque while native identities must be positive`() {
         assertFalse(isValidRemoteUniqueId(""))
         assertFalse(isValidRemoteUniqueId("   "))
